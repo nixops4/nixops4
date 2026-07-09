@@ -740,6 +740,7 @@ impl WorkContext {
     async fn eval_get_component_kind(
         &self,
         id: Id<AnyType>,
+        name: &str,
     ) -> Result<StepResult<ComponentHandle>> {
         let message_id: Id<MessageType> = self.eval_sender.next_id();
         let rx = self
@@ -759,7 +760,9 @@ impl WorkContext {
                 .await
                 .context("waiting for GetComponentKind response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => {
+                    bail!("while getting the kind of member {}: {}", name, e)
+                }
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ComponentKind(step_result) => {
@@ -793,7 +796,7 @@ impl WorkContext {
         };
 
         loop {
-            let step = self.eval_get_component_kind(id).await?;
+            let step = self.eval_get_component_kind(id, &name).await?;
             match step {
                 StepResult::Done(handle) => {
                     return Ok(Outcome::MemberLoaded(Ok(handle)));
@@ -828,7 +831,7 @@ impl WorkContext {
                 .await
                 .context("waiting for GetResourceProviderInfo response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => bail!("while getting provider info: {}", e),
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ResourceProviderInfo(step_result) => {
@@ -883,7 +886,7 @@ impl WorkContext {
                 .await
                 .context("waiting for ListResourceInputs response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => bail!("while listing resource inputs: {}", e),
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ListResourceInputs(step_result) => {
@@ -923,6 +926,7 @@ impl WorkContext {
         }
     }
 
+    /// With mutation_cap None: bails on structural dependency (read-only mode).
     async fn perform_get_resource_input_value(
         &self,
         context: TaskContext<Self>,
@@ -950,7 +954,11 @@ impl WorkContext {
                 .await
                 .context("waiting for GetResourceInputValue response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => bail!(
+                    "while evaluating resource input value {}: {}",
+                    input_name,
+                    e
+                ),
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ResourceInputValue(step_result) => match step_result {

@@ -484,6 +484,42 @@ runCommand "itest-nixops4-with-local"
       rm -f nested-output2.stdout nested-parent-state.json nested-state.json
     )
 
+    h1 "ERROR HANDLING: AN EVALUATION ERROR SAYS WHAT NIXOPS4 ASKED FOR"
+    (
+      set -x
+      # Each deployment throws in a different place, to cover the context
+      # nixops4 adds to what the evaluator answers.
+      # Arg 1: deployment, subsequent args: strings that must occur on stderr.
+      assert_eval_error() {
+        local deployment="$1"
+        shift
+        local log="eval-error-$deployment.stderr"
+        (
+          set +e
+          nixops4 apply -v "$deployment" --show-trace > /dev/null 2> "$log"
+          [[ $? != 0 ]]
+        )
+        local expected
+        for expected in "$@"; do
+          grep -F "$expected" "$log" || { cat "$log"; exit 1; }
+        done
+        mv "$log" "$out/logs/$log"
+      }
+
+      assert_eval_error evalErrorInMember \
+        "while getting the kind of member bad:" boom-member
+      # A throwing `type` surfaces through the kind request as well, because
+      # the module system forces the member's `_export` to answer it.
+      assert_eval_error evalErrorInType \
+        "while getting the kind of member bad:" boom-type
+      assert_eval_error evalErrorInState \
+        "while getting provider info:" boom-state
+      assert_eval_error evalErrorInInputs \
+        "while listing resource inputs:" boom-inputs
+      assert_eval_error evalErrorInInputValue \
+        "while evaluating resource input value executable:" boom-input-value
+    )
+
     h1 ERROR HANDLING: STATE POINTS TO COMPOSITE
     (
       set -x

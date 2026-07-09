@@ -401,6 +401,42 @@
                 };
               };
 
+            # Test cases: an evaluation error in various places, to cover error reporting.
+            members.evalErrorInMember = {
+              members.bad = throw "boom-member";
+            };
+
+            members.evalErrorInType = {
+              members.bad = {
+                type = throw "boom-type";
+                inputs = { };
+              };
+            };
+
+            members.evalErrorInState = {
+              members.bad = {
+                type = providers.local.exec;
+                state = throw "boom-state";
+                inputs.executable = "true";
+                inputs.args = [ ];
+              };
+            };
+
+            members.evalErrorInInputs = {
+              members.bad = {
+                type = providers.local.exec;
+                inputs = throw "boom-inputs";
+              };
+            };
+
+            members.evalErrorInInputValue = {
+              members.bad = {
+                type = providers.local.exec;
+                inputs.executable = throw "boom-input-value";
+                inputs.args = [ ];
+              };
+            };
+
             # Test case: state reference points to a composite instead of a resource.
             # This should trigger: "Expected resource at {path}, but found composite"
             members.statePointsToComposite = {
