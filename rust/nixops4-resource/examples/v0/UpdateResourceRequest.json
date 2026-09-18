@@ -1,0 +1,19 @@
+{
+  "resource": {
+    "type": "file",
+    "inputProperties": {
+      "path": "pubkey.txt",
+      "content": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQD"
+    },
+    "outputProperties": {
+      "id": "vm-12w94ty8"
+    },
+    "privateState": {
+      "schemaVersion": 3
+    }
+  },
+  "inputProperties": {
+    "path": "pubkey.txt",
+    "content": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"
+  }
+}

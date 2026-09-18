@@ -30,6 +30,8 @@ runCommand "check-schemas"
 
       jv resource-schema-v0.json.tmp#/definitions/CreateResourceRequest ${../rust/nixops4-resource/examples/v0/CreateResourceRequest.json}
       jv resource-schema-v0.json.tmp#/definitions/CreateResourceResponse ${../rust/nixops4-resource/examples/v0/CreateResourceResponse.json}
+      jv resource-schema-v0.json.tmp#/definitions/UpdateResourceRequest ${../rust/nixops4-resource/examples/v0/UpdateResourceRequest.json}
+      jv resource-schema-v0.json.tmp#/definitions/DestroyResourceRequest ${../rust/nixops4-resource/examples/v0/DestroyResourceRequest.json}
 
       # Validate state schema (needs local schema resolution for JSON Patch references)
       jv http://json-schema.org/draft-04/schema# ${../rust/nixops4-resource/state-schema-v0.json}

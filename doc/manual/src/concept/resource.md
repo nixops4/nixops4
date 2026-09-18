@@ -47,6 +47,23 @@ Destroying a resource that stores the state of other resources fails unless `--y
 
 So if you use stateless deployments, make sure the names you use are unchanging, or if they do change, you manage the change yourself.
 
+### Provider-Private State
+
+Private state lets providers remember information without exposing it to deployment expressions, as a matter of encapsulation and to keep the expressions from being affected by unexpected changes, whether that's by accident or intentional.
+Furthermore, some information is simply irrelevant to users, so we do not want to have it appear in the user-facing documentation either.
+
+So instead of remembering such information through outputs, a provider returns private values as part of the `privateState` field of its create and update responses.
+Then NixOps stores `privateState` alongside the resource in the deployment state and hands it back verbatim with the resource on every later operation.
+Each create or update response replaces the stored value, so a provider that keeps private state returns it in every response, and a response carrying `null` clears it.
+
+The shape and meaning of the value are entirely up to the provider; NixOps treats it as opaque JSON.
+
+Private state functionality depends on having a deployment state to keep it in.
+A resource created with `isStateful = false;` may not have it, so a `privateState` other than `null` in its create response is discarded, with a warning.
+A provider that needs private state must declare `requireState = true` and should refuse a create operation that does not indicate it is stateful, as described under [Private State](../resource-provider/interface.md#private-state).
+
+Private means private to the provider, not secret: the value is kept in the deployment state, where it is no better protected than the rest of that state, so it is not a place for credentials.
+
 ### Skipping Unchanged Resources
 
 When NixOps applies a stateful resource whose inputs haven't changed since the last apply, it considers the resource up to date and does not perform the update operation.

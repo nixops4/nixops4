@@ -724,12 +724,57 @@
                   type = providers.fixture.stateful_state_file;
                   state = members.outerState;
                   inputs.name = "nested-state-inner.json";
+                  # Same value twice: innerState expects to be handed back what it wrote.
+                  inputs.new_private_state = "STATE_PRIVATE_V1";
+                  inputs.expect_own_private_state.value = "STATE_PRIVATE_V1";
                 };
 
                 members.thing = {
                   type = providers.local.memo;
                   state = members.innerState;
                   inputs.initialize_with = "thing-v1";
+                };
+
+                # Destroyed by the test.
+                members.disposable = {
+                  type = providers.fixture.private_state_echo;
+                  state = members.innerState;
+                  inputs.new_private_state = "DISPOSABLE_PRIVATE_V1";
+                  # Asserted on destroy: the resource is handed the private
+                  # state it wrote when it was created.
+                  inputs.expected_prior.value = "DISPOSABLE_PRIVATE_V1";
+                };
+              };
+
+            # Test case: a stateless resource whose provider answers with
+            # private state, which NixOps4 has nowhere to keep.
+            members.discardedPrivateStateDeployment = {
+              members.thing = {
+                type = providers.fixture.stateless_private_state;
+                inputs.new_private_state = "DISCARDED_V1";
+              };
+            };
+
+            # Test case: private-state persistence.
+            # On first apply, private_state_echo stashes `new_private_state`
+            # as the resource's private state via the resource protocol's
+            # opaque `privateState` slot. On second apply (after changing
+            # `new_private_state`), the provider asserts the prior private
+            # state NixOps4 hands back equals `expected_prior`, so losing
+            # the value anywhere along the way surfaces as a provider
+            # diagnostic.
+            members.privateStateDeployment =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "private-state.json";
+                };
+
+                members.echo = {
+                  type = providers.fixture.private_state_echo;
+                  state = members.state;
+                  inputs.new_private_state = "PRIVATE_STATE_TOKEN";
                 };
               };
 
