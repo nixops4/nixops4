@@ -96,7 +96,10 @@ runCommand "itest-nixops4-with-local"
 
       cp ${
         (formats.json { }).generate "binaries.json" {
-          inherit (inputs.self.packages.${stdenv.hostPlatform.system}) nixops4-resources-local-release;
+          inherit (inputs.self.packages.${stdenv.hostPlatform.system})
+            nixops4-resources-local-release
+            nixops4-resources-fixture-release
+            ;
         }
       } binaries.json
 
@@ -761,11 +764,94 @@ runCommand "itest-nixops4-with-local"
       rm -f structural-cycle.stdout
     )
 
+    h1 "PRIVATE STATE WITH NOWHERE TO GO"
+    (
+      set -x
+      # A provider may answer a stateless create with private state, which
+      # NixOps4 cannot keep. The apply succeeds and says so, rather than
+      # dropping the value in silence.
+      nixops4 apply -v discardedPrivateStateDeployment --show-trace \
+        2> discarded-private-state.stderr || {
+        cat discarded-private-state.stderr
+        exit 1
+      }
+
+      grep -F "Provider for discardedPrivateStateDeployment.thing returned private state for a resource without state" \
+        discarded-private-state.stderr || {
+        cat discarded-private-state.stderr
+        exit 1
+      }
+
+      mv discarded-private-state.stderr $out/logs/discarded-private-state.stderr
+    )
+
+    h1 PRIVATE STATE PERSISTENCE
+    (
+      set -x
+      echo "=== Testing privateState round-trip across apply cycles ==="
+
+      # First apply: create the echo resource, which stashes
+      # "PRIVATE_STATE_TOKEN" as its opaque private state via the
+      # resource protocol's `privateState` slot.
+      nixops4 apply -v privateStateDeployment --show-trace
+
+      test -f private-state.json
+
+      # The state must record the private-state blob under the resource
+      # entry, not just the input properties.
+      nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump.json
+      jq -e '.deployments.privateStateDeployment.resources.echo.private_state == "PRIVATE_STATE_TOKEN"' \
+        private-state-dump.json
+
+      # Change inputs so nixops4 issues an Update: rotate to a new value, and
+      # have the fixture provider assert that the prior private state is the
+      # token from the previous cycle. The provider does that assertion: with
+      # a wrong prior value the apply would fail with
+      # `expected private state ..., got ...`.
+      sed -i \
+        -e 's|inputs.new_private_state = "PRIVATE_STATE_TOKEN";|inputs.new_private_state = "PRIVATE_STATE_TOKEN_V2"; inputs.expected_prior.value = "PRIVATE_STATE_TOKEN";|' \
+        flake.nix
+
+      # Preserve stderr on the terminal (so failure detail is visible
+      # in the build log) while also teeing it to a file.
+      nixops4 apply -v privateStateDeployment --show-trace 2> >(tee private-state-update.stderr >&2)
+
+      # The changed inputs have to take the update path, because the skip path
+      # would carry the private state without the provider ever seeing it.
+      # This is a debug log, which `-v` above turns on.
+      grep -F "Updating resource privateStateDeployment.echo" private-state-update.stderr
+
+      # The apply succeeding already proved that the fixture saw the correct
+      # prior state; this pins down the write side, that nixops4 persisted
+      # the private state the update returned.
+      nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump-v2.json
+      jq -e '.deployments.privateStateDeployment.resources.echo.private_state == "PRIVATE_STATE_TOKEN_V2"' \
+        private-state-dump-v2.json
+
+      # A provider clears its private state by answering `null`, which the
+      # protocol requires it to spell out. After that the record holds none.
+      sed -i \
+        -e 's|inputs.new_private_state = "PRIVATE_STATE_TOKEN_V2"; inputs.expected_prior.value = "PRIVATE_STATE_TOKEN";|inputs.expected_prior.value = "PRIVATE_STATE_TOKEN_V2";|' \
+        flake.nix
+
+      nixops4 apply -v privateStateDeployment --show-trace
+
+      nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump-v3.json
+      jq -e '.deployments.privateStateDeployment.resources.echo | has("private_state") | not' \
+        private-state-dump-v3.json
+
+      mv private-state-update.stderr $out/logs/private-state-update.stderr
+      rm -f private-state.json private-state-dump.json private-state-dump-v2.json \
+        private-state-dump-v3.json
+    )
+
     h1 NESTED STATE RESOURCES
     (
       set -x
       echo "=== Testing a state resource that is itself tracked ==="
 
+      # The apply has no assertion of its own: the provider checks on every
+      # state_read and state_event that it was handed its own private state.
       nixops4 apply -v nestedStateDeployment --show-trace
 
       test -f nested-state-outer.json
@@ -776,17 +862,35 @@ runCommand "itest-nixops4-with-local"
       jq -e '.deployments.nestedStateDeployment.resources.innerState.type == "stateful_state_file"' \
         nested-state-outer-dump.json
 
+      # outerState must also record the private state that innerState wrote
+      # for itself.
+      jq -e '.deployments.nestedStateDeployment.resources.innerState.private_state == "STATE_PRIVATE_V1"' \
+        nested-state-outer-dump.json
+
       # The memo declared innerState as its state, so its record is in innerState.
       jq -e '.deployments.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
         nested-state-inner.json
 
       h2 "Re-apply with unchanged inputs"
+      # Unchanged inputs take the skip path, which has to carry the private
+      # state that was read back from outerState.
       nixops4 apply -v nestedStateDeployment --show-trace
 
       h2 "Read-only: state dump reads the nested state resource"
+      # `state dump` reaches innerState through RunState's read-only branch,
+      # which has to retrieve innerState's own private state from outerState
+      # rather than passing none.
       nixops4 state dump nestedStateDeployment.innerState --show-trace > nested-state-dump.json
       jq -e '.deployments.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
         nested-state-dump.json
+
+      h2 "Destroy a resource that innerState tracks"
+      # Destroy opens innerState on a path of its own, so it too has to hand
+      # innerState the private state it last wrote.
+      nixops4 resource destroy nestedStateDeployment.disposable --show-trace
+
+      jq -e '.deployments.nestedStateDeployment.resources | has("disposable") | not' \
+        nested-state-inner.json
 
       mv nested-state-dump.json $out/logs/nested-state-dump.json
       rm -f nested-state-outer.json nested-state-inner.json nested-state-outer-dump.json
@@ -1117,9 +1221,9 @@ runCommand "itest-nixops4-with-local"
     h1 "READING A STATE RESOURCE THAT WAS NEVER APPLIED"
     (
       set -x
-      # innerState is tracked by outerState, which holds no record of it
-      # until it has been applied. Its declaration omits the outputs it
-      # wrote, so reading from that would be a guess, and this stops
+      # innerState is tracked by outerState, which holds no record of it until
+      # it has been applied. Its declaration omits the outputs and the private
+      # state it wrote, so reading from that would be a guess, and this stops
       # instead.
 
       # The file has to exist and be readable for the read to get as far as

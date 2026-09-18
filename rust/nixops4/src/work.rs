@@ -1095,6 +1095,7 @@ impl WorkContext {
             recorded.input_properties.clone(),
             recorded.output_properties.clone(),
             recorded.type_.clone(),
+            recorded.private_state.clone().into(),
         )
         .await?;
         Ok(Outcome::ResourceOutputRead(Ok(())))
@@ -1179,6 +1180,7 @@ impl WorkContext {
         inputs: serde_json::Map<String, serde_json::Value>,
         outputs: serde_json::Map<String, serde_json::Value>,
         resource_type: String,
+        private_state: nixops4_resource::schema::v0::PrivateState,
     ) -> Result<Outcome> {
         if self.options.verbose {
             eprintln!("Resource outputs: {:?}", outputs);
@@ -1203,6 +1205,7 @@ impl WorkContext {
             input_properties: nixops4_resource::schema::v0::InputProperties(inputs),
             output_properties: Some(nixops4_resource::schema::v0::OutputProperties(outputs)),
             type_: nixops4_resource::schema::v0::ResourceType(resource_type),
+            private_state,
         };
 
         Ok(Outcome::ResourceOutputs(resource))
@@ -1250,6 +1253,7 @@ impl WorkContext {
                         inputs,
                         past_resource.output_properties.clone(),
                         provider_info.resource_type,
+                        past_resource.private_state.clone().into(),
                     )
                     .await;
             }
@@ -1270,24 +1274,39 @@ impl WorkContext {
 
         let mut provider = provider::start_provider(&provider_info).await?;
 
-        let outputs = match state {
-            None => provider
-                .create(provider_info.resource_type.as_str(), &inputs, false)
-                .await
-                .with_context(|| {
-                    format!("Failed to create stateless resource {}", resource_path)
-                })?,
+        let (outputs, private_state) = match state {
+            None => {
+                let written = provider
+                    .create(provider_info.resource_type.as_str(), &inputs, false)
+                    .await
+                    .with_context(|| {
+                        format!("Failed to create stateless resource {}", resource_path)
+                    })?;
+                // We don't have anywhere to persist private state if the resource
+                // does not have a state. Say so rather than dropping it in silence.
+                // See "Provider-Private State" in doc/manual/src/concept/resource.md.
+                if written.private_state.is_some() {
+                    tracing::warn!(
+                        "Provider for {} returned private state for a resource without state; \
+                         it is discarded, since there is nowhere to persist it. The provider \
+                         should declare requireState and refuse a create when isStateful is false.",
+                        resource_path
+                    );
+                }
+                (written.output_properties, None)
+            }
             Some(ref state_handle) => {
                 match saved_past_resource.take() {
                     Some(past_resource) => {
                         // Type check already done above; inputs differ if we reach here
                         tracing::debug!("Updating resource {}: inputs changed", resource_path);
-                        let outputs = provider
+                        let written = provider
                             .update(
                                 provider_info.resource_type.as_str(),
                                 &inputs,
                                 &past_resource.input_properties,
                                 &past_resource.output_properties,
+                                past_resource.private_state.clone(),
                             )
                             .await
                             .with_context(|| {
@@ -1296,7 +1315,8 @@ impl WorkContext {
                         let current_resource = crate::state::ResourceState {
                             type_: provider_info.resource_type.clone(),
                             input_properties: inputs.clone(),
-                            output_properties: outputs.clone(),
+                            output_properties: written.output_properties.clone(),
+                            private_state: written.private_state.clone(),
                         };
                         if current_resource != past_resource {
                             state_handle
@@ -1308,10 +1328,10 @@ impl WorkContext {
                                 )
                                 .await?;
                         }
-                        outputs
+                        (written.output_properties, written.private_state)
                     }
                     None => {
-                        let outputs = provider
+                        let written = provider
                             .create(provider_info.resource_type.as_str(), &inputs, true)
                             .await
                             .with_context(|| {
@@ -1320,7 +1340,8 @@ impl WorkContext {
                         let current_resource = crate::state::ResourceState {
                             type_: provider_info.resource_type.clone(),
                             input_properties: inputs.clone(),
-                            output_properties: outputs.clone(),
+                            output_properties: written.output_properties.clone(),
+                            private_state: written.private_state.clone(),
                         };
                         state_handle
                             .record_resource_event(
@@ -1330,7 +1351,7 @@ impl WorkContext {
                                 &current_resource,
                             )
                             .await?;
-                        outputs
+                        (written.output_properties, written.private_state)
                     }
                 }
             }
@@ -1343,8 +1364,14 @@ impl WorkContext {
         // per resource, except when it's a state provider (elsewhere).
         provider.close_wait().await?;
 
-        self.publish_resource_outputs(&resource_path, inputs, outputs, provider_info.resource_type)
-            .await
+        self.publish_resource_outputs(
+            &resource_path,
+            inputs,
+            outputs,
+            provider_info.resource_type,
+            private_state.into(),
+        )
+        .await
     }
 
     /// Open the state resource at `path`, so that the state it holds can be
@@ -1856,8 +1883,8 @@ async fn request_resource_input_values(
     Ok(value_futs)
 }
 
-/// Build an `ExtantResource` from the deployment's declaration alone, with no
-/// output properties.
+/// Build an `ExtantResource` from the deployment's declaration alone: no
+/// output properties and no private state.
 pub(crate) fn declared_resource(
     resource_type: String,
     inputs: serde_json::Map<String, Value>,
@@ -1866,6 +1893,7 @@ pub(crate) fn declared_resource(
         type_: nixops4_resource::schema::v0::ResourceType(resource_type),
         input_properties: nixops4_resource::schema::v0::InputProperties(inputs),
         output_properties: None,
+        private_state: nixops4_resource::schema::v0::PrivateState::NONE,
     }
 }
 
@@ -2132,6 +2160,16 @@ pub(crate) async fn unapplied_resource(
             Ok((recorded.to_extant_resource(), Some(handle)))
         }
 
+        // It might not be entirely impossible to do something here, but
+        // it would usually be up to the caller to make something out of this
+        // situation.
+        // Fundamentally the private state and outputs are not known yet, but
+        // either the caller could tolerate that and work with what it can get
+        // or maybe a Read operation is viable. Not sure.
+        //
+        // In particular a state resource implementation might be possible to
+        // work with, without having to apply.
+        // It might be able to do `state_*` operations without a full `apply`?
         Tracking::Unrecorded {
             state_path,
             handle: _,

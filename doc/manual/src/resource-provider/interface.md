@@ -74,7 +74,8 @@ Both requests and responses use a wrapper object where the key indicates the mes
 // Response
 {
   "createResourceResponse": {
-    "outputProperties": { "value": "hello" }
+    "outputProperties": { "value": "hello" },
+    "privateState": null
   }
 }
 ```
@@ -91,15 +92,16 @@ The protocol supports the following operations:
 See [`CreateResourceRequest`](../schema/resource-v0.md#11-property-createresourcerequest) and [`CreateResourceResponse`](../schema/resource-v0.md#21-property-createresourceresponse) in the schema documentation.
 
 **Update**: Modifies an existing stateful resource. The request includes:
-- `resource`: The current resource state (type, input properties, and output properties)
+- `resource`: The current resource state (type, input properties, output properties, and private state)
 - `inputProperties`: New configuration values
 
 See [`UpdateResourceRequest`](../schema/resource-v0.md#12-property-updateresourcerequest) and [`UpdateResourceResponse`](../schema/resource-v0.md#22-property-updateresourceresponse) in the schema documentation.
 
 **Destroy**: Removes whatever the resource represents. The request includes:
-- `resource`: The resource as it was last recorded (type, input properties, and output properties)
+- `resource`: The resource as it was last recorded (type, input properties, output properties, and private state)
 
 What "as it was last recorded" amounts to depends on whether the resource is tracked, which also decides what an update can do; see [Changing a Declaration](../concept/resource.md#changing-a-declaration).
+For an untracked resource, `resource` holds the declared type and input properties, without output properties and with `privateState` of `null`.
 
 The response is empty: a provider reports failure by returning an error, not by answering with a field.
 A destroy is expected to succeed when there is nothing left to remove, so that destroying twice is not an error.
@@ -109,12 +111,21 @@ The `state_file` resource of the `local` provider does this: it refuses while th
 
 See [`DestroyResourceRequest`](../schema/resource-v0.md#15-property-destroyresourcerequest) and [`DestroyResourceResponse`](../schema/resource-v0.md#25-property-destroyresourceresponse) in the schema documentation.
 
+### Private State
+
+Create and update responses carry a `privateState` value, which NixOps stores, for a resource that has a state, and hands back in the `resource` of every later request for that resource: update, destroy, and the state operations when the resource is itself a state resource.
+It is opaque to NixOps: see [Provider-Private State](../concept/resource.md#provider-private-state) for what it is for.
+
+The field is required, and `null` says that the resource has none.
+Each response replaces what NixOps holds, so a provider that keeps private state returns it in every response, and one that answers `null` clears what it wrote before.
+A provider that needs private state declares `requireState = true`, and must raise an error when a create request has `isStateful` set to false.
+
 ### State Operations
 
 Resources that provide state storage implement additional operations:
 
 **State Read**: Retrieves the complete state managed by a state resource. The request includes:
-- `resource`: The state resource (type, input properties, and output properties)
+- `resource`: The state resource (type, input properties, output properties, and private state)
 
 The response contains the full state as a JSON object representing all managed resources.
 

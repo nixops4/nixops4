@@ -19,6 +19,12 @@ struct StatefulStateFileInProperties {
     name: String,
     #[serde(default)]
     refuse_state_event: bool,
+    #[serde(default)]
+    new_private_state: Option<Value>,
+    #[serde(default)]
+    expected_prior: Option<PrivateStateExpectation>,
+    #[serde(default)]
+    expect_own_private_state: Option<PrivateStateExpectation>,
 }
 
 /// Deserialise a resource's input properties, the way
@@ -70,12 +76,68 @@ fn write_state_document(path: &str, state: &Value) -> Result<()> {
     fs::write(path, contents).with_context(|| format!("writing state document {}", path))
 }
 
+/// A private-state expectation, described in `nix/providers/fixture.nix`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PrivateStateExpectation {
+    #[serde(default)]
+    value: Option<Value>,
+}
+
+/// Assert that the private state NixOps4 handed back with the resource is
+/// what the deployment said to expect.
+fn assert_private_state(
+    expected: Option<&PrivateStateExpectation>,
+    resource: &v0::ExtantResource,
+    op: &str,
+) -> Result<()> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let actual = resource.private_state.value();
+    if actual != expected.value.as_ref() {
+        bail!(
+            "{} ({}): expected private state {:?}, got {:?}",
+            resource.type_.as_str(),
+            op,
+            expected.value,
+            actual
+        );
+    }
+    Ok(())
+}
+
+/// Inputs of `stateless_private_state`, described in `nix/providers/fixture.nix`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct StatelessPrivateStateInProperties {
+    #[serde(default)]
+    new_private_state: Option<Value>,
+}
+
+/// Inputs of `private_state_echo`, described in `nix/providers/fixture.nix`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PrivateStateEchoInProperties {
+    new_private_state: Option<Value>,
+    #[serde(default)]
+    expected_prior: Option<PrivateStateExpectation>,
+}
+
 impl ResourceProvider for FixtureResourceProvider {
     async fn create(
         &self,
         request: v0::CreateResourceRequest,
     ) -> Result<v0::CreateResourceResponse> {
         match request.type_.as_str() {
+            "private_state_echo" => {
+                require_stateful(request.is_stateful, request.type_.as_str())?;
+                let p = parse_inputs::<PrivateStateEchoInProperties>(
+                    &request.input_properties,
+                    request.type_.as_str(),
+                )?;
+                Ok(v0::CreateResourceResponse {
+                    output_properties: v0::OutputProperties(Default::default()),
+                    private_state: p.new_private_state.into(),
+                })
+            }
             "stateful_state_file" => {
                 require_stateful(request.is_stateful, request.type_.as_str())?;
                 let p = parse_inputs::<StatefulStateFileInProperties>(
@@ -89,6 +151,18 @@ impl ResourceProvider for FixtureResourceProvider {
                 }
                 Ok(v0::CreateResourceResponse {
                     output_properties: v0::OutputProperties(Default::default()),
+                    private_state: p.new_private_state.into(),
+                })
+            }
+            // No `require_stateful`: this type exists for the stateless case.
+            "stateless_private_state" => {
+                let p = parse_inputs::<StatelessPrivateStateInProperties>(
+                    &request.input_properties,
+                    request.type_.as_str(),
+                )?;
+                Ok(v0::CreateResourceResponse {
+                    output_properties: v0::OutputProperties(Default::default()),
+                    private_state: p.new_private_state.into(),
                 })
             }
             "undestroyable" => {
@@ -99,6 +173,7 @@ impl ResourceProvider for FixtureResourceProvider {
                 )?;
                 Ok(v0::CreateResourceResponse {
                     output_properties: v0::OutputProperties(Default::default()),
+                    private_state: v0::PrivateState::NONE,
                 })
             }
             t => bail!("fixture provider: unknown resource type {}", t),
@@ -110,13 +185,26 @@ impl ResourceProvider for FixtureResourceProvider {
         request: v0::UpdateResourceRequest,
     ) -> Result<v0::UpdateResourceResponse> {
         match request.resource.type_.as_str() {
-            "stateful_state_file" => {
-                parse_inputs::<StatefulStateFileInProperties>(
+            "private_state_echo" => {
+                let p = parse_inputs::<PrivateStateEchoInProperties>(
                     &request.input_properties,
                     request.resource.type_.as_str(),
                 )?;
+                assert_private_state(p.expected_prior.as_ref(), &request.resource, "update")?;
                 Ok(v0::UpdateResourceResponse {
                     output_properties: v0::OutputProperties(Default::default()),
+                    private_state: p.new_private_state.into(),
+                })
+            }
+            "stateful_state_file" => {
+                let p = parse_inputs::<StatefulStateFileInProperties>(
+                    &request.input_properties,
+                    request.resource.type_.as_str(),
+                )?;
+                assert_private_state(p.expected_prior.as_ref(), &request.resource, "update")?;
+                Ok(v0::UpdateResourceResponse {
+                    output_properties: v0::OutputProperties(Default::default()),
+                    private_state: p.new_private_state.into(),
                 })
             }
             "undestroyable" => {
@@ -126,6 +214,7 @@ impl ResourceProvider for FixtureResourceProvider {
                 )?;
                 Ok(v0::UpdateResourceResponse {
                     output_properties: v0::OutputProperties(Default::default()),
+                    private_state: v0::PrivateState::NONE,
                 })
             }
             t => bail!("fixture provider: unknown resource type {}", t),
@@ -141,6 +230,11 @@ impl ResourceProvider for FixtureResourceProvider {
                 let p = parse_inputs::<StatefulStateFileInProperties>(
                     &request.resource.input_properties,
                     request.resource.type_.as_str(),
+                )?;
+                assert_private_state(
+                    p.expect_own_private_state.as_ref(),
+                    &request.resource,
+                    "state_read",
                 )?;
                 let state = read_state_document(p.name.as_str())?;
                 Ok(v0::StateResourceReadResponse {
@@ -168,6 +262,11 @@ impl ResourceProvider for FixtureResourceProvider {
                         p.name
                     );
                 }
+                assert_private_state(
+                    p.expect_own_private_state.as_ref(),
+                    &request.resource,
+                    "state_event",
+                )?;
                 let mut state = read_state_document(p.name.as_str())?;
                 json_patch::patch(&mut state, &request.patch.0).context("applying state patch")?;
                 write_state_document(p.name.as_str(), &state)?;
@@ -182,6 +281,16 @@ impl ResourceProvider for FixtureResourceProvider {
         request: v0::DestroyResourceRequest,
     ) -> Result<v0::DestroyResourceResponse> {
         match request.resource.type_.as_str() {
+            "private_state_echo" => {
+                // The inputs are the recorded ones, so `expected_prior` is
+                // the value that was declared at the last create or update.
+                let p = parse_inputs::<PrivateStateEchoInProperties>(
+                    &request.resource.input_properties,
+                    request.resource.type_.as_str(),
+                )?;
+                assert_private_state(p.expected_prior.as_ref(), &request.resource, "destroy")?;
+                Ok(v0::DestroyResourceResponse {})
+            }
             "stateful_state_file" => {
                 // A real state resource should check that it's not tracking any live
                 // resources anymore, but we don't need that behavior here.
@@ -190,6 +299,12 @@ impl ResourceProvider for FixtureResourceProvider {
                     &request.resource.input_properties,
                     request.resource.type_.as_str(),
                 )?;
+                assert_private_state(
+                    p.expect_own_private_state.as_ref(),
+                    &request.resource,
+                    "destroy",
+                )?;
+                // Removing the document is what makes a destroy observable.
                 match fs::remove_file(p.name.as_str()) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
