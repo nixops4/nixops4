@@ -423,6 +423,10 @@
               };
             };
 
+            members.evalErrorListMembers = {
+              members = throw "boom-list-members";
+            };
+
             members.evalErrorInInputs = {
               members.bad = {
                 type = providers.local.exec;

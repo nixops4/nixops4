@@ -522,6 +522,8 @@ runCommand "itest-nixops4-with-local"
         "while getting the kind of member bad:" boom-type
       assert_eval_error evalErrorInState \
         "while getting provider info:" boom-state
+      assert_eval_error evalErrorListMembers \
+        "Error while listing members of evalErrorListMembers" boom-list-members
       assert_eval_error evalErrorInInputs \
         "while listing resource inputs:" boom-inputs
       assert_eval_error evalErrorInInputValue \
@@ -571,6 +573,12 @@ runCommand "itest-nixops4-with-local"
           exit 1
         }
       )
+
+      grep -F "Error while loading member 'nonExistentMember'" state-nonexistent-err.log || {
+        echo "ERROR: Expected the error to name the member that could not be loaded"
+        cat state-nonexistent-err.log
+        exit 1
+      }
 
       grep -F "Invalid state reference 'statePointsToNonexistent.nonExistentMember' for resource statePointsToNonexistent.badResource" state-nonexistent-err.log || {
         echo "ERROR: Expected the state reference error to name the resource"
