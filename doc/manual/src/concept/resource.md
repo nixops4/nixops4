@@ -33,6 +33,7 @@ What NixOps can do depends on whether the resource state is tracked or not, i.e.
 When a resource is tracked, NixOps knows the state as it was last applied.
 This means it can hand the provider both this previous state and the declared intended state,
 so that the provider can carry out the changes with full information.
+Destroying follows the same idea: it removes what was created rather than whatever the declaration names now.
 
 Otherwise, the prior state of the resource is unknown to NixOps.
 This means that the provider must always perform an "upsert"-style operation: create if it doesn't exist yet, and update if it does.
@@ -40,6 +41,9 @@ Often this is good enough, but it breaks down when the resource has a mutable id
 For instance, the `name` property of a file resource may have changed, but without tracking the previous state, the provider can not know to rename it.
 Instead, you will have a new resource under the new name, and the old resource remains, without a way for NixOps to remove it or tell you that it's still there.
 This can be a costly affair, so virtually all cloud provisioning resources require state and can not be used without it (even if in some cases they could work statelessly).
+NixOps does not delete a resource when its declaration is removed<!-- planned -->, so run `nixops4 resource destroy` on it before you remove the declaration.
+For an untracked resource, the declaration is the only description of what to delete.
+Destroying a resource that stores the state of other resources fails unless `--yes-destroy-state` is passed. `state_file` refuses as long as it records a live resource.
 
 So if you use stateless deployments, make sure the names you use are unchanging, or if they do change, you manage the change yourself.
 
@@ -59,6 +63,7 @@ This relies on two assumptions:
 ### Read-only resolution
 
 Some commands' purpose is not to make changes, but they do evaluate part of your deployment, which may need values from resources.
+`nixops4 resource destroy` resolves this way too, although it does make a change.
 
 Such a command never applies a resource to get those values.
 It takes them from the state, so the resource that produced them has to be tracked and applied beforehand.

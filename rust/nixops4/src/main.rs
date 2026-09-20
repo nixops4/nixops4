@@ -2,6 +2,7 @@ mod application;
 mod apply;
 mod complete;
 mod control;
+mod destroy_resource;
 mod eval_client;
 mod interrupt;
 mod logging;
@@ -53,6 +54,25 @@ async fn run_args(interrupt_state: &InterruptState, args: Args) -> Result<()> {
                     for m in members {
                         println!("{}", m);
                     }
+                }
+            };
+            Ok(())
+        }
+        Commands::Resource(sub) => {
+            match sub {
+                Resource::Destroy {
+                    resource_path,
+                    yes_destroy_state,
+                } => {
+                    let mut logging = set_up_logging(interrupt_state, &args)?;
+                    destroy_resource::destroy_resource(
+                        interrupt_state,
+                        &args.options,
+                        resource_path,
+                        *yes_destroy_state,
+                    )
+                    .await?;
+                    logging.tear_down()?;
                 }
             };
             Ok(())
@@ -273,6 +293,27 @@ enum Members {
 }
 
 #[derive(Subcommand, Debug)]
+enum Resource {
+    /// Destroy a resource, removing it from both the provider and state.
+    ///
+    /// If a resource is tracked, it is destroyed as the state records it,
+    /// without evaluating its inputs. Otherwise, it is destroyed based on its
+    /// declaration, which has to evaluate without applying anything: an input
+    /// that takes the output of a resource with no live record of its own
+    /// stops the destroy.
+    Destroy {
+        /// Resource path (dot-separated, e.g., "neatservice.prod.appvm")
+        #[arg(add = ArgValueCompleter::new(complete::component_path_completer_resource))]
+        resource_path: ComponentPath,
+
+        /// Allow destroying a resource that stores the state of other
+        /// resources. Without this, destroying one fails.
+        #[arg(long)]
+        yes_destroy_state: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum State {
     /// Dump the current state stored in a state-providing resource as JSON.
     ///
@@ -303,6 +344,10 @@ enum Commands {
     /// Commands that operate on component members
     #[command(subcommand)]
     Members(Members),
+
+    /// Commands that operate on a single resource
+    #[command(subcommand)]
+    Resource(Resource),
 
     /// Commands that operate on deployment state
     #[command(subcommand)]

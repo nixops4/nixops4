@@ -543,6 +543,135 @@
                 };
               };
 
+            # Test case: a state file that the test makes unwritable
+            members.unrecordableDeployment =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "unrecordable-state.json";
+                };
+
+                members.thing = {
+                  type = providers.local.file;
+                  state = members.state;
+                  inputs.name = "unrecordable-thing.txt";
+                  inputs.contents = "unrecordable";
+                };
+              };
+
+            # Test case: the destroy command
+            members.destroyDeployment =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "destroy-state.json";
+                };
+
+                members.doomed = {
+                  type = providers.fixture.stateful_state_file;
+                  state = members.state;
+                  inputs.name = "destroy-doomed.json";
+                };
+
+                members.scratch = {
+                  type = providers.local.file;
+                  inputs.name = "destroy-scratch.txt";
+                  inputs.contents = "scratch";
+                };
+
+                members.throwingInput = {
+                  type = providers.local.file;
+                  state = members.state;
+                  inputs.name = "destroy-throwing-input.txt";
+                  inputs.contents = import ./destroy-throwing-input.nix;
+                };
+
+                # A pair for the question of what a destroy evaluates. The
+                # record holds `dependent`'s inputs, so the test can destroy
+                # `source` first and still destroy `dependent` afterwards.
+                members.source = {
+                  type = providers.local.memo;
+                  state = members.state;
+                  inputs.initialize_with = "from-the-source";
+                };
+
+                members.dependent = {
+                  type = providers.local.file;
+                  state = members.state;
+                  inputs.name = "destroy-dependent.txt";
+                  inputs.contents = members.source.outputs.value;
+                };
+
+                # An untracked resource whose input comes from another
+                # untracked one, so that the test can show the destroy
+                # refusing what it cannot evaluate.
+                members.statelessSource = {
+                  type = providers.local.exec;
+                  inputs.executable = "echo";
+                  inputs.args = [
+                    "-n"
+                    "from-the-stateless-source"
+                  ];
+                };
+
+                members.statelessDependent = {
+                  type = providers.local.file;
+                  inputs.name = "destroy-stateless-dependent.txt";
+                  inputs.contents = members.statelessSource.outputs.stdout;
+                };
+
+                # Untracked, with its input from a tracked resource, so that
+                # the test can destroy it while that input comes from the
+                # record.
+                members.dependentOnRecorded = {
+                  type = providers.local.file;
+                  inputs.name = "destroy-dependent-on-recorded.txt";
+                  inputs.contents = members.source.outputs.value;
+                };
+
+                # Always fails to destroy, so the test can observe that
+                # and see the resource still in state.
+                members.stubborn = {
+                  type = providers.fixture.undestroyable;
+                  state = members.state;
+                };
+
+                # A pair for the question of which name a destroy acts on
+                # when the declaration changed after the apply. Their names
+                # come from files the test rewrites in between.
+                members.renamedTracked = {
+                  type = providers.fixture.stateful_state_file;
+                  state = members.state;
+                  inputs.name = import ./destroy-renamed-tracked-name.nix;
+                };
+
+                members.renamedStateless = {
+                  type = providers.local.file;
+                  inputs.name = import ./destroy-renamed-stateless-name.nix;
+                  inputs.contents = "renamed";
+                };
+
+                # A declaration whose type changes after the apply, so that
+                # the test can show a destroy refusing it. The type comes from
+                # a file the test rewrites in between.
+                members.retyped =
+                  let
+                    declaredType = import ./destroy-retyped-type.nix;
+                  in
+                  {
+                    type =
+                      if declaredType == "memo" then providers.local.memo else providers.fixture.stateful_state_file;
+                    state = members.state;
+                    inputs =
+                      if declaredType == "memo" then
+                        { initialize_with = "retyped"; }
+                      else
+                        { name = "destroy-retyped.json"; };
+                  };
+              };
+
             # Test case: a state resource that is itself tracked.
             # `innerState` declares `outerState` as its state, so NixOps
             # has to apply `innerState` and record it in `outerState` before

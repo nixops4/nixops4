@@ -814,6 +814,279 @@ runCommand "itest-nixops4-with-local"
       rm -f rename-stateless-before.txt rename-stateless-after.txt
     )
 
+    h1 DESTROY
+
+    # Setup for the cases below, which do not yet bring up the deployment
+    # themselves.
+    (
+      set -x
+      nixops4 apply -v destroyDeployment --show-trace
+      test -f destroy-doomed.json
+      test -f destroy-scratch.txt
+    )
+
+    (
+      set -x
+      h2 "Destroy a tracked resource"
+      # The record lands in the state resource that `doomed` declared.
+      nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
+      jq -e '.deployments.destroyDeployment.resources | has("doomed")' destroy-dump.json
+
+      # `doomed` stores state itself, so the destroy has to say so.
+      nixops4 resource destroy destroyDeployment.doomed --yes-destroy-state --show-trace
+
+      [[ ! -e destroy-doomed.json ]]
+      nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
+      jq -e '.deployments.destroyDeployment.resources | has("doomed") | not' destroy-dump.json
+
+      h2 "Destroying it again names the state resource that has no record of it"
+      # A tracked resource is destroyed as its state records it, so once that
+      # record is gone the destroy has no account of it to work from.
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.doomed --yes-destroy-state \
+          --show-trace 2> destroy-again.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "Resource destroyDeployment.doomed has no live record in destroyDeployment.state to work from." destroy-again.log
+      mv destroy-again.log $out/logs/destroy-again.stderr
+    )
+
+    (
+      set -x
+      h2 "Destroy a resource with no declared state"
+      # `scratch` has no state resource, so destroy takes it as the
+      # deployment describes it.
+      nixops4 resource destroy destroyDeployment.scratch --show-trace
+      [[ ! -e destroy-scratch.txt ]]
+    )
+
+    (
+      set -x
+      # To be solved or mitigated with a read operation, where that could be supported.
+      h2 "An untracked resource whose input came from an untracked one cannot be destroyed"
+      # What the help text and the manual say about the untracked case: the
+      # declaration is all there is, and a resource that declares no state
+      # has no record for the destroy to read the output from.
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.statelessDependent --show-trace \
+          2> destroy-stateless-dependent.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      cat destroy-stateless-dependent.log
+      grep -F "Failed to get the inputs of destroyDeployment.statelessDependent" destroy-stateless-dependent.log
+      grep -F "the current command uses the deployment in read-only mode, so output destroyDeployment.statelessSource.stdout has to come from the state" destroy-stateless-dependent.log
+      grep -F "Resource destroyDeployment.statelessSource declares no state, so its outputs are not recorded" destroy-stateless-dependent.log
+      mv destroy-stateless-dependent.log "$out/logs/destroy-stateless-dependent.stderr"
+      test -f destroy-stateless-dependent.txt
+
+      rm -f destroy-stateless-dependent.txt
+    )
+
+    (
+      set -x
+      h2 "A tracked resource is destroyed without evaluating its inputs"
+      # The record holds the inputs, so a declaration that no longer
+      # evaluates does not stop the destroy.
+      [[ -f destroy-throwing-input.txt ]]
+      echo 'throw "boom-destroy-input"' > destroy-throwing-input.nix
+      nixops4 resource destroy destroyDeployment.throwingInput --show-trace
+      [[ ! -e destroy-throwing-input.txt ]]
+    )
+
+    (
+      set -x
+      h2 "An untracked resource whose input came from a recorded one is destroyed"
+      # `source` is applied and recorded, so a read-only command reads that
+      # output from the state rather than applying the resource.
+      test -f destroy-dependent-on-recorded.txt
+      grep -F from-the-source destroy-dependent-on-recorded.txt
+      nixops4 resource destroy destroyDeployment.dependentOnRecorded --show-trace
+      [[ ! -e destroy-dependent-on-recorded.txt ]]
+    )
+
+    (
+      set -x
+      h2 "Destroy a tracked resource whose input came from another resource"
+      # The record holds the inputs, so the destroy does not evaluate the
+      # declaration, which a read-only command could not: `contents` takes an
+      # output of `source`.
+      test -f destroy-dependent.txt
+      grep -F from-the-source destroy-dependent.txt
+      nixops4 resource destroy destroyDeployment.source --show-trace
+      nixops4 resource destroy destroyDeployment.dependent --show-trace
+      [[ ! -e destroy-dependent.txt ]]
+    )
+
+    (
+      set -x
+      h2 "A refused destroy leaves the resource in state"
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.stubborn --show-trace 2> destroy-refused.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "Failed to destroy resource destroyDeployment.stubborn" destroy-refused.log
+      grep -F "refusing to destroy: undestroyable by construction" destroy-refused.log
+      nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
+      jq -e '.deployments.destroyDeployment.resources | has("stubborn")' destroy-dump.json
+      mv destroy-refused.log $out/logs/destroy-refused.stderr
+    )
+
+    (
+      set -x
+      h2 "Destroy after the declared name changed"
+      # A tracked resource is destroyed as its state records it, so editing
+      # the declaration in between must not redirect the destroy at the new
+      # name. A resource with no state has nothing but the declaration to go
+      # on, so it can only do the opposite. Both are shown here.
+
+      [[ -f destroy-renamed-tracked-before.json ]]
+      [[ -f destroy-renamed-stateless-before.txt ]]
+
+      echo '"destroy-renamed-tracked-after.json"' > destroy-renamed-tracked-name.nix
+      echo '"destroy-renamed-stateless-after.txt"' > destroy-renamed-stateless-name.nix
+
+      # Make the newly declared names exist too, so that destroying the
+      # wrong one is visible rather than silently indistinguishable.
+      echo '{}' > destroy-renamed-tracked-after.json
+      echo renamed > destroy-renamed-stateless-after.txt
+
+      nixops4 resource destroy destroyDeployment.renamedTracked --yes-destroy-state \
+        --show-trace
+      [[ ! -e destroy-renamed-tracked-before.json ]]
+      [[ -f destroy-renamed-tracked-after.json ]]
+
+      nixops4 resource destroy destroyDeployment.renamedStateless --show-trace
+      [[ -f destroy-renamed-stateless-before.txt ]]
+      [[ ! -e destroy-renamed-stateless-after.txt ]]
+
+      rm -f destroy-renamed-tracked-after.json destroy-renamed-stateless-before.txt
+    )
+
+    (
+      set -x
+      h2 "Destroy after the declared type changed"
+      # A tracked resource is destroyed as its state records it, and the
+      # provider asked is the one the declaration names now, so a type that
+      # changed in between is refused rather than sent to a provider that
+      # never created the resource.
+      echo '"stateful_state_file"' > destroy-retyped-type.nix
+      (
+        set +e
+        # The declaration now names a type that stores state, so the flag
+        # is what gets the destroy as far as reading the state.
+        nixops4 resource destroy destroyDeployment.retyped --yes-destroy-state \
+          --show-trace 2> destroy-retyped.log
+        [[ $? != 0 ]]
+      )
+      grep -F "Resource type change is not supported: memo != stateful_state_file" \
+        destroy-retyped.log || { cat destroy-retyped.log; exit 1; }
+
+      # The record stays, so a corrected declaration can still destroy the
+      # resource.
+      nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
+      jq -e '.deployments.destroyDeployment.resources | has("retyped")' destroy-dump.json
+      mv destroy-retyped.log $out/logs/destroy-retyped.stderr
+    )
+
+    (
+      set -x
+      h2 "A state resource is not destroyed without the flag"
+      # Everything else is destroyed from what this file records, so a
+      # destroy of the deployment one resource at a time must not take it
+      # out on the way.
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.state --show-trace 2> destroy-state-left.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "Refusing to destroy destroyDeployment.state, which holds the records of other resources. Pass --yes-destroy-state to destroy it anyway." destroy-state-left.log
+      [[ -f destroy-state.json ]]
+      mv destroy-state-left.log $out/logs/destroy-state-left.stderr
+    )
+
+    (
+      set -x
+      h2 "With the flag the provider still refuses a state that records resources"
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.state --yes-destroy-state \
+          --show-trace 2> destroy-state-refused.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "it still records resources; destroy those first" destroy-state-refused.log
+      [[ -f destroy-state.json ]]
+      mv destroy-state-refused.log $out/logs/destroy-state-refused.stderr
+    )
+
+    # Cleanup for the cases above.
+    (
+      set -x
+      rm -f destroy-state.json destroy-dump.json
+    )
+
+    h1 "DESTROY: A FAILED RECORD REMOVAL IS RECOVERABLE"
+    (
+      set -x
+      # The unwritable state file stands in for any failing state write: no
+      # permission, a full disk, an unreachable store.
+      nixops4 apply -v unrecordableDeployment --show-trace
+      test -f unrecordable-thing.txt
+
+      h2 "The destroy says what is left"
+      chmod a-w unrecordable-state.json
+      (
+        set +e
+        nixops4 resource destroy unrecordableDeployment.thing --show-trace \
+          2> unrecordable.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      [[ ! -e unrecordable-thing.txt ]]
+      grep -F "Resource unrecordableDeployment.thing was destroyed, but this could not be recorded. You may run nixops4 resource destroy again to record its removal. Until the state is updated, nixops4 apply will incorrectly assume the resource is present the way it was before." unrecordable.log
+      grep -F "Failed to remove resource 'unrecordableDeployment.thing' from state" unrecordable.log
+      chmod u+w unrecordable-state.json
+      mv unrecordable.log "$out/logs/destroy-unrecordable.stderr"
+      nixops4 state dump unrecordableDeployment.state --show-trace > unrecordable-dump.json
+      jq -e '.deployments.unrecordableDeployment.resources | has("thing")' unrecordable-dump.json
+
+      h2 "An apply does not recreate the resource"
+      nixops4 apply -v unrecordableDeployment --show-trace
+      [[ ! -e unrecordable-thing.txt ]]
+
+      h2 "A second destroy clears the record"
+      nixops4 resource destroy unrecordableDeployment.thing --show-trace
+      nixops4 state dump unrecordableDeployment.state --show-trace > unrecordable-dump.json
+      jq -e '.deployments.unrecordableDeployment.resources | has("thing") | not' unrecordable-dump.json
+
+      rm -f unrecordable-state.json unrecordable-dump.json
+    )
+
     h1 STATE DUMP
     (
       set -x

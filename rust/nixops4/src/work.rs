@@ -64,6 +64,8 @@ pub(crate) enum Tracking {
     },
     /// It declares a state resource, and this is what that recorded.
     Recorded {
+        #[expect(dead_code)]
+        state_path: ComponentPath,
         handle: Arc<crate::state::StateHandle>,
         recorded: crate::state::ResourceState,
     },
@@ -1222,7 +1224,11 @@ impl WorkContext {
                     state_path: _,
                     handle,
                 } => (Some(handle), None),
-                Tracking::Recorded { handle, recorded } => (Some(handle), Some(recorded)),
+                Tracking::Recorded {
+                    state_path: _,
+                    handle,
+                    recorded,
+                } => (Some(handle), Some(recorded)),
             };
 
         let inputs = clone_result(inputs_thunk.force().await)?;
@@ -1732,7 +1738,7 @@ async fn get_resource_provider_info_for_state_resource(
 }
 
 /// Ask the evaluator for a resource's provider info.
-async fn get_resource_provider_info(
+pub(crate) async fn get_resource_provider_info(
     dispatch: &impl Dispatch,
     id: Id<ResourceType>,
     path: ComponentPath,
@@ -1919,12 +1925,14 @@ pub(crate) async fn tracking(
     })?
     .await?;
 
+    let state_path = state_resource_path.clone();
     Ok(match handle.recorded(resource_path).await {
-        Some(recorded) => Tracking::Recorded { handle, recorded },
-        None => Tracking::Unrecorded {
-            state_path: state_resource_path.clone(),
+        Some(recorded) => Tracking::Recorded {
+            state_path,
             handle,
+            recorded,
         },
+        None => Tracking::Unrecorded { state_path, handle },
     })
 }
 
@@ -2037,6 +2045,134 @@ pub(crate) async fn resolve_resource_path(
         .await
         .with_context(|| format!("Error while loading member '{}'", resource_path.as_path()))?;
     into_resource(loaded).map_err(|e| e.into_error(resource_path.as_path()))
+}
+
+/// Ask the provider to destroy the resource, and drop the record of it.
+///
+/// Takes a [`MutationCapability`] for the destroy operation only.
+pub(crate) async fn destroy_and_forget(
+    resource_path: &ComponentPath,
+    extant_resource: nixops4_resource::schema::v0::ExtantResource,
+    state_handle: Option<Arc<crate::state::StateHandle>>,
+    mut resource_provider: nixops4_resource_runner::ResourceProviderClient,
+    _cap: MutationCapability,
+) -> Result<()> {
+    let destroyed = resource_provider
+        .destroy(extant_resource)
+        .await
+        .with_context(|| format!("Failed to destroy resource {}", resource_path));
+
+    // Drop the record as soon as the provider says the resource is gone, same
+    // as apply. Waiting for the exit status would leave a record of a resource
+    // that is gone when the provider exits with a failure, and that takes a
+    // second destroy to clear.
+    // TODO: record the intent before the removal runs, so that an interruption
+    //   (of any kind) leaves a trace, and if we wait for the write, we may
+    //   detect some state write failures and avoid going out of sync by failing
+    //   before the actual destroy.
+    let removed = match (&destroyed, state_handle) {
+        (Ok(()), Some(state_handle)) => state_handle
+            .record_resource_destroy_event(resource_path)
+            .await
+            .with_context(|| {
+                format!(
+                    "Resource {} was destroyed, but this could not be recorded. \
+                     You may run nixops4 resource destroy again to record its removal. \
+                     Until the state is updated, nixops4 apply will incorrectly \
+                     assume the resource is present the way it was before.",
+                    resource_path
+                )
+            }),
+        _ => Ok(()),
+    };
+
+    // Closed on both paths, because a provider that refused the destroy still
+    // has to shut down.
+    let closed = resource_provider
+        .close_wait()
+        .await
+        .context("Failed to close resource provider")
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                bail!("Resource provider exited with {}", status)
+            }
+        });
+
+    destroyed?;
+    removed?;
+    closed?;
+
+    Ok(())
+}
+
+/// Retrieve what we know about a resource without applying it.
+/// If tracked, return the state resource too.
+/// Error if tracked but unrecorded, or the declared type changed.
+pub(crate) async fn unapplied_resource(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: &ComponentPath,
+    provider_info: &ResourceProviderInfo,
+) -> Result<(
+    nixops4_resource::schema::v0::ExtantResource,
+    Option<Arc<crate::state::StateHandle>>,
+)> {
+    match tracking(dispatch, path, provider_info, READ_ONLY).await? {
+        Tracking::Recorded {
+            state_path: _,
+            recorded,
+            handle,
+        } => {
+            check_recorded_type(&recorded, provider_info)?;
+            Ok((recorded.to_extant_resource(), Some(handle)))
+        }
+
+        Tracking::Unrecorded {
+            state_path,
+            handle: _,
+        } => bail!(
+            "Resource {} has no live record in {} to work from.",
+            path,
+            state_path
+        ),
+
+        // Stateless provides imperfect information but is workable; see
+        // "Changing a Declaration" in doc/manual/src/concept/resource.md.
+        Tracking::Untracked => {
+            let inputs = gather_resource_inputs(dispatch, id, path.clone(), READ_ONLY)
+                .await?
+                .await
+                .with_context(|| format!("Failed to get the inputs of {}", path))?;
+
+            Ok((
+                declared_resource(provider_info.resource_type.clone(), inputs),
+                None,
+            ))
+        }
+    }
+}
+
+/// Ask the evaluator for all of a resource's input values.
+pub(crate) async fn gather_resource_inputs(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: ComponentPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<impl Future<Output = Result<serde_json::Map<String, Value>>> + 'static> {
+    let value_futs = request_resource_input_values(dispatch, id, path, mutation_cap).await?;
+
+    Ok(async move {
+        let mut inputs = serde_json::Map::new();
+        for (name, value_fut) in value_futs {
+            let value = value_fut
+                .await
+                .with_context(|| format!("Failed to get resource input '{}'", name))?;
+            inputs.insert(name, value);
+        }
+        Ok(inputs)
+    })
 }
 
 /// Ask the evaluator to resolve a component path to a composite ID.

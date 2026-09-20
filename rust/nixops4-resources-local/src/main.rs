@@ -239,6 +239,154 @@ impl nixops4_resource::framework::ResourceProvider for LocalResourceProvider {
             ),
         }
     }
+
+    async fn destroy(
+        &self,
+        request: v0::DestroyResourceRequest,
+    ) -> Result<v0::DestroyResourceResponse> {
+        match request.resource.type_.as_str() {
+            "file" => {
+                let inputs = parse_input_properties::<FileInProperties>(
+                    &request.resource.input_properties,
+                    &request.resource.type_,
+                )?;
+                remove_file_if_present(&inputs.name)?;
+                Ok(v0::DestroyResourceResponse {})
+            }
+            // An optional destroy command could be implemented.
+            "exec" => Ok(v0::DestroyResourceResponse {}),
+            // A memo is only state, so nothing to do before that state is dropped.
+            "memo" => Ok(v0::DestroyResourceResponse {}),
+            "state_file" => {
+                let inputs = parse_input_properties::<StateFileInProperties>(
+                    &request.resource.input_properties,
+                    &request.resource.type_,
+                )?;
+                // Avoid orphaning any resource this file still records.
+                // The lock orders this check and the removal against another
+                // writer's append: either the append is in what this reads, or
+                // it comes after the unlink. The second case still orphans the
+                // resource, because that writer holds a descriptor on the
+                // unlinked file and its append succeeds. This lock is for the
+                // integrity of the event stream, not for mutual exclusion
+                // between commands.
+                // FIXME: a lock file of its own, so that an apply and a
+                //        destroy of the same state file exclude each other.
+                //
+                // Opened for append because an exclusive lock on NFS needs
+                // the file open for writing: see "NFS details" in flock(2).
+                let r = OpenOptions::new()
+                    .read(true)
+                    .append(true)
+                    .open(inputs.name.as_str());
+                match r {
+                    Ok(file) => {
+                        let mut locking = fd_lock::RwLock::new(file);
+                        let write_guard = {
+                            let mon =
+                                WaitMonitor::new("Waiting for state file write lock".to_owned());
+                            let g = locking.write()?;
+                            mon.done();
+                            g
+                        };
+
+                        let stream =
+                            StateEventStream::open_from_reader(io::BufReader::new(&*write_guard))?;
+                        let mut state = serde_json::json!({});
+                        state::apply_state_events(&mut state, stream)?;
+                        let records_any = state_records_any_resource(&state, "its state")
+                            .with_context(|| {
+                                format!(
+                                    "Refusing to destroy state file {}: cannot tell whether it still records resources",
+                                    inputs.name
+                                )
+                            })?;
+                        if records_any {
+                            bail!(
+                                "Refusing to destroy state file {}: it still records resources; destroy those first",
+                                inputs.name
+                            );
+                        }
+                        remove_file_if_present(&inputs.name)?;
+                    }
+                    // Already gone, so this destroy has nothing to do.
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(e)
+                            .with_context(|| format!("Could not open state file {}", inputs.name))
+                    }
+                }
+                Ok(v0::DestroyResourceResponse {})
+            }
+            t => bail!(
+                "LocalResourceProvider::destroy: unknown resource type: {}",
+                t
+            ),
+        }
+    }
+}
+
+/// Whether the state document at `at` records any resource, refusing a
+/// document that does not carry nixops4's marker.
+///
+/// Only the root carries `_type`, so the walk below does not look for it.
+fn state_records_any_resource(state: &Value, at: &str) -> Result<bool> {
+    let obj = state
+        .as_object()
+        .with_context(|| format!("{} is not an object", at))?;
+    match obj.get("_type").and_then(serde_json::Value::as_str) {
+        Some("nixopsState") => {}
+        Some(other) => bail!("{} has _type {}, and not nixopsState", at, other),
+        None => bail!("{} has no `_type`, so it is not a nixops state", at),
+    }
+    records_any_resource(state, at)
+}
+
+/// Whether a materialized state document records any resource.
+///
+/// Anything that is not a state document is an error, not an empty document:
+/// this check is what stands between a destroy and an orphaned resource.
+///
+/// It requires `resources` and `deployments` at every level, as nixops4
+/// writes them. nixops4's own reader defaults both keys, so this is the
+/// stricter of the two, on purpose: a document of a shape this does not
+/// recognise may record a resource that it would not find. `at` says which
+/// document, for the error messages; it reads inside the caller's own
+/// context, which names the file.
+fn records_any_resource(state: &Value, at: &str) -> Result<bool> {
+    let obj = state
+        .as_object()
+        .with_context(|| format!("{} is not an object", at))?;
+
+    let resources = obj
+        .get("resources")
+        .with_context(|| format!("{} has no `resources`", at))?
+        .as_object()
+        .with_context(|| format!("`resources` of {} is not an object", at))?;
+    if !resources.is_empty() {
+        return Ok(true);
+    }
+
+    let deployments = obj
+        .get("deployments")
+        .with_context(|| format!("{} has no `deployments`", at))?
+        .as_object()
+        .with_context(|| format!("`deployments` of {} is not an object", at))?;
+    for (name, deployment) in deployments {
+        if records_any_resource(deployment, &format!("deployment {} of {}", name, at))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Remove a file, treating an already absent one as success.
+fn remove_file_if_present(name: &str) -> Result<()> {
+    match std::fs::remove_file(name) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("Could not remove {}", name)),
+    }
 }
 
 fn run_exec(p: ExecInProperties) -> Result<ExecOutProperties> {
@@ -371,6 +519,135 @@ mod tests {
     use super::*;
     use nixops4_resource::framework::ResourceProvider;
     use std::io::Write;
+
+    #[test]
+    fn records_any_resource_ignores_an_empty_state() {
+        let state = serde_json::json!({
+            "_type": "nixopsState",
+            "resources": {},
+            "deployments": { "dep": { "resources": {}, "deployments": {} } },
+        });
+        assert!(!records_any_resource(&state, "its state").unwrap());
+    }
+
+    #[test]
+    fn records_any_resource_sees_a_top_level_resource() {
+        let state = serde_json::json!({
+            "resources": { "a": { "type": "file" } },
+            "deployments": {},
+        });
+        assert!(records_any_resource(&state, "its state").unwrap());
+    }
+
+    #[test]
+    fn records_any_resource_sees_a_deeply_nested_resource() {
+        let state = serde_json::json!({
+            "resources": {},
+            "deployments": { "dep": {
+                "resources": {},
+                "deployments": { "inner": {
+                    "resources": { "thing": { "type": "memo" } },
+                    "deployments": {},
+                } },
+            } },
+        });
+        assert!(records_any_resource(&state, "its state").unwrap());
+    }
+
+    /// The error of `records_any_resource` on a document it cannot read.
+    fn records_any_resource_error(state: &Value) -> String {
+        records_any_resource(state, "its state")
+            .expect_err("expected an error")
+            .to_string()
+    }
+
+    #[test]
+    fn records_any_resource_rejects_a_document_that_is_not_an_object() {
+        assert_eq!(
+            records_any_resource_error(&serde_json::json!([])),
+            "its state is not an object"
+        );
+    }
+
+    #[test]
+    fn records_any_resource_rejects_a_document_without_resources() {
+        assert_eq!(
+            records_any_resource_error(&serde_json::json!({ "deployments": {} })),
+            "its state has no `resources`"
+        );
+    }
+
+    #[test]
+    fn records_any_resource_rejects_resources_that_are_not_an_object() {
+        assert_eq!(
+            records_any_resource_error(&serde_json::json!({ "resources": [] })),
+            "`resources` of its state is not an object"
+        );
+    }
+
+    #[test]
+    fn records_any_resource_rejects_a_document_without_deployments() {
+        assert_eq!(
+            records_any_resource_error(&serde_json::json!({ "resources": {} })),
+            "its state has no `deployments`"
+        );
+    }
+
+    #[test]
+    fn records_any_resource_rejects_deployments_that_are_not_an_object() {
+        assert_eq!(
+            records_any_resource_error(&serde_json::json!({ "resources": {}, "deployments": 1 })),
+            "`deployments` of its state is not an object"
+        );
+    }
+
+    #[test]
+    fn records_any_resource_names_the_nested_deployment_it_cannot_read() {
+        assert_eq!(
+            records_any_resource_error(&serde_json::json!({
+                "resources": {},
+                "deployments": { "dep": [] },
+            })),
+            "deployment dep of its state is not an object"
+        );
+    }
+
+    /// The error of `state_records_any_resource` on a document it refuses.
+    fn state_records_any_resource_error(state: &Value) -> String {
+        state_records_any_resource(state, "its state")
+            .expect_err("expected an error")
+            .to_string()
+    }
+
+    #[test]
+    fn state_records_any_resource_rejects_a_document_of_another_type() {
+        assert_eq!(
+            state_records_any_resource_error(
+                &serde_json::json!({ "_type": "somethingElse", "resources": {}, "deployments": {} })
+            ),
+            "its state has _type somethingElse, and not nixopsState"
+        );
+    }
+
+    #[test]
+    fn state_records_any_resource_rejects_a_document_without_the_marker() {
+        assert_eq!(
+            state_records_any_resource_error(
+                &serde_json::json!({ "resources": {}, "deployments": {} })
+            ),
+            "its state has no `_type`, so it is not a nixops state"
+        );
+    }
+
+    #[test]
+    fn state_records_any_resource_takes_the_marked_document() {
+        let state = serde_json::json!({
+            "_type": "nixopsState",
+            "resources": { "a": { "type": "file" } },
+            "deployments": {},
+        });
+        assert!(state_records_any_resource(&state, "its state").unwrap());
+    }
 
     #[tokio::test]
     async fn test_state_read_invalid_state_file() {
