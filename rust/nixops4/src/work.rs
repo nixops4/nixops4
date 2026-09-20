@@ -471,7 +471,9 @@ impl WorkContext {
         let (parent_path, name) = composite_path.parent().unwrap();
         let parent_id = Box::pin(self.get_composite_id(context, &parent_path)).await?;
         let path = MemberPath::new(&parent_path, name.to_string());
-        let handle = load_member_resolved(context, parent_id, path, READ_ONLY).await?;
+        let handle = load_member_resolved(context, parent_id, path, READ_ONLY)
+            .await
+            .with_context(|| format!("while resolving '{}'", composite_path))?;
         match handle {
             ComponentHandle::Composite(id) => Ok(id),
             ComponentHandle::Resource(_) => {
