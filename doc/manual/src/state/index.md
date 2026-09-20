@@ -5,7 +5,7 @@ Furthermore, state helps with the removal of resources whose declaration was del
 
 The storage of state information is handled by specialized resources that implement some extra operations.
 We refer to these as state provider resources.
-State provider resources implement additional operations ([`state_read` and `state_event`](../resource-provider/interface.md#state-operations)) beyond the standard create/update operations.
+State provider resources implement additional operations ([`state_read` and `state_event`](../resource-provider/interface.md#state-operations)) on top of the operations every resource implements.
 
 A state provider resource, like any other resource, may be stateful or stateless in terms of their own lifecycle.
 

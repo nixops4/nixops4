@@ -53,6 +53,8 @@ in
         Executes a command and captures its output.
 
         It is assumed to be idempotent.
+
+        Destroying an `exec` resource does not run a command.
       '';
       requireState = false;
       inputs = {
