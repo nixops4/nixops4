@@ -701,6 +701,37 @@ runCommand "itest-nixops4-with-local"
       rm -f structural-cycle.stdout
     )
 
+    h1 NESTED STATE RESOURCES
+    (
+      set -x
+      echo "=== Testing a state resource that is itself tracked ==="
+
+      nixops4 apply -v nestedStateDeployment --show-trace
+
+      test -f nested-state-outer.json
+      test -f nested-state-inner.json
+
+      # outerState must have tracked innerState as a resource.
+      nixops4 state dump nestedStateDeployment.outerState --show-trace > nested-state-outer-dump.json
+      jq -e '.deployments.nestedStateDeployment.resources.innerState.type == "stateful_state_file"' \
+        nested-state-outer-dump.json
+
+      # The memo declared innerState as its state, so its record is in innerState.
+      jq -e '.deployments.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
+        nested-state-inner.json
+
+      h2 "Re-apply with unchanged inputs"
+      nixops4 apply -v nestedStateDeployment --show-trace
+
+      h2 "Read-only: state dump reads the nested state resource"
+      nixops4 state dump nestedStateDeployment.innerState --show-trace > nested-state-dump.json
+      jq -e '.deployments.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
+        nested-state-dump.json
+
+      mv nested-state-dump.json $out/logs/nested-state-dump.json
+      rm -f nested-state-outer.json nested-state-inner.json nested-state-outer-dump.json
+    )
+
     h1 STATE DUMP
     (
       set -x
