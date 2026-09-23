@@ -537,9 +537,8 @@ runCommand "itest-nixops4-with-local"
         }
       )
 
-      # Verify we get the expected error message about invalid state reference
-      grep -E "Invalid state reference|Expected resource.*found composite" state-composite-err.log || {
-        echo "ERROR: Expected error about invalid state reference or composite/resource mismatch"
+      grep -F "Invalid state reference 'statePointsToComposite.nestedComposite' for resource statePointsToComposite.badResource" state-composite-err.log || {
+        echo "ERROR: Expected the state reference error to name the resource"
         cat state-composite-err.log
         exit 1
       }
@@ -565,9 +564,8 @@ runCommand "itest-nixops4-with-local"
         }
       )
 
-      # Verify we get an error about missing member or invalid state reference
-      grep -E "Invalid state reference|not found|does not exist" state-nonexistent-err.log || {
-        echo "ERROR: Expected error about invalid state reference or missing member"
+      grep -F "Invalid state reference 'statePointsToNonexistent.nonExistentMember' for resource statePointsToNonexistent.badResource" state-nonexistent-err.log || {
+        echo "ERROR: Expected the state reference error to name the resource"
         cat state-nonexistent-err.log
         exit 1
       }
@@ -593,9 +591,8 @@ runCommand "itest-nixops4-with-local"
         }
       )
 
-      # Verify we get the expected error message about invalid state reference or path traversal
-      grep -E "Invalid state reference|Expected composite.*found resource" state-bad-path-err.log || {
-        echo "ERROR: Expected error about invalid state reference or composite/resource mismatch"
+      grep -F "Invalid state reference 'stateInNonexistentComposite.simpleResource.child' for resource stateInNonexistentComposite.badResource" state-bad-path-err.log || {
+        echo "ERROR: Expected the state reference error to name the resource"
         cat state-bad-path-err.log
         exit 1
       }
