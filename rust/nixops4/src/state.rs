@@ -152,7 +152,7 @@ impl StateHandle {
                 // TODO: In the future, we could log specific attribute paths that changed (without values)
                 // to help with debugging while maintaining security. E.g. "resource.input_properties.password changed"
                 format!(
-                    "Failed to update state for resource '{}' (type: {}) - {} field(s) changed",
+                    "DATA LOSS: Failed to save state update for resource '{}' (type: {}) - {} field(s) changed",
                     resource_path, current_resource.type_, patch_count
                 )
             })?;
