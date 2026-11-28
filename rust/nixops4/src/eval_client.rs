@@ -12,7 +12,7 @@ use tracing::debug;
 
 #[derive(Clone)]
 pub(crate) struct Options {
-    pub(crate) verbose: bool,
+    pub(crate) debug_protocol: bool,
     pub(crate) show_trace: bool,
     pub(crate) flake_input_overrides: Vec<(String, String)>,
     /// Discard stderr from the evaluator process
@@ -56,20 +56,20 @@ impl EvalSender {
             let command_handle = process.stdin.take().unwrap();
             let tracing_event_receiver = tracing_tunnel::TracingEventReceiver::default();
             let ids = Ids::new();
-            let verbose = options.verbose;
+            let debug_protocol = options.debug_protocol;
 
             let (command_sender, command_receiver) = channel::<EvalRequest>(128);
 
             let writer = tokio::spawn(forward_eval_commands(
                 command_handle,
-                verbose,
+                debug_protocol,
                 command_receiver,
             ));
 
             let (response_sender, response_receiver) = channel::<eval_api::EvalResponse>(128);
 
             let reader = tokio::spawn(forward_eval_responses(
-                verbose,
+                debug_protocol,
                 response_sender,
                 response_bufreader,
                 tracing_event_receiver,
@@ -127,7 +127,7 @@ impl EvalSender {
 }
 
 async fn forward_eval_responses(
-    verbose: bool,
+    debug_protocol: bool,
     response_sender: Sender<eval_api::EvalResponse>,
     response_bufreader: tokio::io::BufReader<ChildStdout>,
     mut tracing_event_receiver: tracing_tunnel::TracingEventReceiver,
@@ -138,7 +138,7 @@ async fn forward_eval_responses(
         match line_result {
             Ok(Some(line)) => {
                 if let Ok(response) = eval_api::eval_response_from_json(line.as_str()) {
-                    if verbose {
+                    if debug_protocol {
                         eprintln!("\x1b[32mreceived: {}\x1b[0m", line.trim_end());
                     }
 
@@ -168,14 +168,14 @@ async fn forward_eval_responses(
 
 async fn forward_eval_commands(
     mut command_handle: tokio::process::ChildStdin,
-    verbose: bool,
+    debug_protocol: bool,
     mut command_receiver: tokio::sync::mpsc::Receiver<EvalRequest>,
 ) -> Result<()> {
     loop {
         let request = command_receiver.recv().await;
         match request {
             Some(request) => {
-                let r = write_eval_request(verbose, &mut command_handle, &request).await;
+                let r = write_eval_request(debug_protocol, &mut command_handle, &request).await;
                 match r {
                     Ok(()) => {}
                     Err(e) => {
@@ -191,12 +191,12 @@ async fn forward_eval_commands(
 }
 
 async fn write_eval_request(
-    verbose: bool,
+    debug_protocol: bool,
     command_handle: &mut tokio::process::ChildStdin,
     request: &EvalRequest,
 ) -> Result<()> {
     let json = eval_api::eval_request_to_json(request)?;
-    if verbose {
+    if debug_protocol {
         eprintln!("\x1b[35msending: {}\x1b[0m", json);
     }
     command_handle.write_all(json.as_bytes()).await?;

@@ -124,6 +124,22 @@ runCommand "itest-nixops4-with-local"
       sort actual.txt > actual_sorted.txt
       diff expected.txt actual_sorted.txt
 
+      h2 "--verbose does not print the evaluator protocol"
+      nixops4 members list nestedDeployment.frontend.assets --verbose > /dev/null 2> verbose.log
+      # --verbose took effect in this run
+      [[ "setting up verbose logging" == "$(head -n 1 verbose.log)" ]]
+      sed 's/\x1b\[[0-9;]*m//g' verbose.log > verbose-plain.log
+      grep -E '^(sending|received): ' verbose-plain.log > actual.txt || true
+      diff /dev/null actual.txt
+      mv verbose.log $out/logs/members-list-verbose.stderr
+
+      h2 "--debug-eval-protocol prints the evaluator protocol"
+      nixops4 members list nestedDeployment.frontend.assets --debug-eval-protocol > /dev/null 2> protocol.log
+      sed 's/\x1b\[[0-9;]*m//g' protocol.log > protocol-plain.log
+      grep -q '^sending: ' protocol-plain.log
+      grep -q '^received: ' protocol-plain.log
+      rm -f verbose-plain.log protocol.log protocol-plain.log
+
       h2 "Error case: nonexistent nested path"
       (
         set +e
@@ -417,35 +433,26 @@ runCommand "itest-nixops4-with-local"
       # Verify state file was created
       test -f nested-parent-state.json
       
-      # Check that all memo resources have correct values
-      # The deploymentSummary should contain all the versions
-      nixops4 apply -v nestedDeployment --show-trace > nested-output.stdout 2> nested-output.stderr
-      [[ ! -s nested-output.stdout ]]
-
-      # Extract and verify values from the output
-      # Parent resources
-      grep -E "parent.*v1\.0\.0" nested-output.stderr || echo "Parent version v1.0.0 expected"
-      grep -E "parent.*production" nested-output.stderr || echo "Parent config production expected"
-
-      # Frontend resources
-      grep -E "frontend.*frontend-v1\.0\.0" nested-output.stderr || echo "Frontend version expected"
-      grep -E "web-production" nested-output.stderr || echo "Web config expected"
-
-      # Backend resources
-      grep -E "api-v1\.0\.0" nested-output.stderr || echo "API version expected"
-      grep -E "backend-production-frontend-frontend-v1\.0\.0" nested-output.stderr || echo "Backend config expected"
-
-      # Deeply nested resources
-      grep -E "assets-frontend-v1\.0\.0" nested-output.stderr || echo "Assets version expected"
-      grep -E "db-api-v1\.0\.0" nested-output.stderr || echo "Database version expected"
-
-      # The deployment summary should contain all values
-      grep -E "deploymentSummary.*parent:v1\.0\.0.*static:nested-static-v1.*frontend:frontend-v1\.0\.0.*backend:api-v1\.0\.0.*assets:assets-frontend-v1\.0\.0.*db:db-api-v1\.0\.0" nested-output.stderr || {
-        echo "ERROR: Deployment summary does not contain expected values"
-        echo "Expected pattern: parent:v1.0.0|static:nested-static-v1|frontend:frontend-v1.0.0|backend:api-v1.0.0|assets:assets-frontend-v1.0.0|db:db-api-v1.0.0"
-        cat nested-output.stderr
-        exit 1
-      }
+      # The memos have the values that their dependencies give them, at each
+      # level of nesting.
+      nested_values_are_v1='
+        let
+          nested = (builtins.fromJSON (builtins.readFile ./nested-state.json)).deployments.nestedDeployment;
+          frontend = nested.deployments.frontend;
+          backend = nested.deployments.backend;
+        in
+        assert nested.resources.parentVersion.output_properties.value == "v1.0.0";
+        assert nested.resources.parentConfig.output_properties.value == "production";
+        assert frontend.resources.staticVersion.output_properties.value == "nested-static-v1";
+        assert frontend.resources.webVersion.output_properties.value == "frontend-v1.0.0";
+        assert frontend.deployments.assets.resources.assetVersion.output_properties.value == "assets-frontend-v1.0.0";
+        assert backend.resources.apiConfig.output_properties.value == "backend-production-frontend-frontend-v1.0.0";
+        assert backend.deployments.database.resources.dbVersion.output_properties.value == "db-api-v1.0.0";
+        assert nested.resources.deploymentSummary.output_properties.value == "parent:v1.0.0|static:nested-static-v1|frontend:frontend-v1.0.0|backend:api-v1.0.0|assets:assets-frontend-v1.0.0|db:db-api-v1.0.0";
+        "ok"
+      '
+      nixops4 state dump nestedDeployment.parentState --show-trace > nested-state.json
+      nix eval --impure --raw --expr "$nested_values_are_v1"
 
       echo "=== Testing state persistence in nested deployments ==="
 
@@ -467,55 +474,14 @@ runCommand "itest-nixops4-with-local"
       nixops4 apply -v nestedDeployment --show-trace > nested-output2.stdout 2> nested-output2.stderr
       [[ ! -s nested-output2.stdout ]]
 
-      # Parent version should remain v1.0.0 (memo preserves state)
-      grep -E "deploymentSummary.*parent:v1\.0\.0" nested-output2.stderr || {
-        echo "ERROR: Parent version changed when it should have been preserved"
-        cat nested-output2.stderr
-        exit 1
-      }
-
-      # Nested staticVersion should remain "nested-static-v1" despite input changing to v2
-      # This directly tests that nested memo state is read back correctly
-      grep -E "deploymentSummary.*static:nested-static-v1" nested-output2.stderr || {
-        echo "ERROR: Nested staticVersion changed when it should have been preserved"
-        echo "This indicates nested memo state was not read back correctly"
-        cat nested-output2.stderr
-        exit 1
-      }
-
-      # Nested resource state should also be preserved
-      # frontend.webVersion should still be "frontend-v1.0.0"
-      grep -E "deploymentSummary.*frontend:frontend-v1\.0\.0" nested-output2.stderr || {
-        echo "ERROR: Nested frontend version changed when it should have been preserved"
-        cat nested-output2.stderr
-        exit 1
-      }
-
-      # Deeply nested: frontend.assets.assetVersion should still be "assets-frontend-v1.0.0"
-      grep -E "deploymentSummary.*assets:assets-frontend-v1\.0\.0" nested-output2.stderr || {
-        echo "ERROR: Deeply nested assets version changed when it should have been preserved"
-        cat nested-output2.stderr
-        exit 1
-      }
-
-      # backend.apiVersion should still be "api-v1.0.0"
-      grep -E "deploymentSummary.*backend:api-v1\.0\.0" nested-output2.stderr || {
-        echo "ERROR: Nested backend version changed when it should have been preserved"
-        cat nested-output2.stderr
-        exit 1
-      }
-
-      # Deeply nested: backend.database.dbVersion should still be "db-api-v1.0.0"
-      grep -E "deploymentSummary.*db:db-api-v1\.0\.0" nested-output2.stderr || {
-        echo "ERROR: Deeply nested database version changed when it should have been preserved"
-        cat nested-output2.stderr
-        exit 1
-      }
+      # A memo keeps its first value. The two inputs changed, and no value
+      # did, at any level of nesting.
+      nixops4 state dump nestedDeployment.parentState --show-trace > nested-state.json
+      nix eval --impure --raw --expr "$nested_values_are_v1"
 
       # Clean up
-      mv nested-output.stderr $out/logs/nested-deployment.stderr
       mv nested-output2.stderr $out/logs/nested-deployment-update.stderr
-      rm -f nested-output.stdout nested-output2.stdout nested-parent-state.json
+      rm -f nested-output2.stdout nested-parent-state.json nested-state.json
     )
 
     h1 ERROR HANDLING: STATE POINTS TO COMPOSITE

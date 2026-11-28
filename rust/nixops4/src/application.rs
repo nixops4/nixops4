@@ -43,7 +43,7 @@ pub fn handle_result(r: Result<()>) {
 /// Convert CLI options to eval client options.
 pub fn to_eval_options(options: &Options) -> eval_client::Options {
     eval_client::Options {
-        verbose: options.verbose,
+        debug_protocol: options.debug_eval_protocol,
         show_trace: options.show_trace,
         flake_input_overrides: options
             .flake
@@ -236,6 +236,7 @@ where
     }
 
     options.verbose = false;
+    options.debug_eval_protocol = false;
     let mut eval_options = to_eval_options(&options);
     eval_options.force_quiet = true;
 

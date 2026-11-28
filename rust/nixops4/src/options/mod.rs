@@ -34,6 +34,11 @@ pub struct Options {
     #[arg(short, long, global = true, default_value = "false")]
     pub verbose: bool,
 
+    /// Print every message of the protocol between nixops4 and its evaluator
+    /// process to stderr, for debugging nixops4 itself.
+    #[arg(long, global = true, default_value_t = false)]
+    pub debug_eval_protocol: bool,
+
     #[arg(long, global = true, default_value_t = ColorChoice::Auto)]
     pub color: ColorChoice,
 
