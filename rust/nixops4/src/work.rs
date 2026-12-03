@@ -393,28 +393,6 @@ impl WorkContext {
         }
     }
 
-    /// Helper to get a resource ID from a path.
-    async fn get_resource_id(
-        &self,
-        context: &TaskContext<Self>,
-        resource_path: &ComponentPath,
-    ) -> Result<Id<ResourceType>> {
-        let (parent_path, name) = resource_path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("Cannot get resource ID for root path"))?;
-        let parent_id = self.get_composite_id(context, &parent_path).await?;
-        let handle = load_member_resolved(context, parent_id, name, None).await?;
-        match handle {
-            ComponentHandle::Resource(id) => Ok(id),
-            ComponentHandle::Composite(_) => {
-                bail!(
-                    "Expected resource at {}, but found composite",
-                    resource_path
-                )
-            }
-        }
-    }
-
     /// Open the state resource referenced by the resource declaration under
     /// `resource_path`, and read what it records about `resource_path`.
     ///
@@ -433,8 +411,7 @@ impl WorkContext {
             None => return Ok(Tracking::Untracked),
         };
 
-        let state_resource_id = self
-            .get_resource_id(context, state_resource_path)
+        let state_resource_id = resolve_resource_path(context, state_resource_path)
             .await
             .with_context(|| {
                 format!(
@@ -482,7 +459,7 @@ impl WorkContext {
                 dep.resource, dep.name
             )
         })?;
-        let dep_id = self.get_resource_id(context, &dep.resource).await?;
+        let dep_id = resolve_resource_path(context, &dep.resource).await?;
         let r = context
             .require(Goal::GetResourceOutputValue(
                 dep_id,
@@ -1721,6 +1698,26 @@ pub(crate) async fn load_member_resolved(
             name,
             dep.depends_on.resource,
             dep.depends_on.name,
+        ),
+    }
+}
+
+/// Resolve a component path to its eval resource ID.
+pub(crate) async fn resolve_resource_path(
+    dispatch: &impl Dispatch,
+    resource_path: &ComponentPath,
+) -> Result<Id<ResourceType>> {
+    let (parent_path, name) = resource_path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Cannot get resource ID for root path"))?;
+
+    let parent_id = resolve_composite_path(dispatch, parent_path).await?.await?;
+
+    match load_member_resolved(dispatch, parent_id, name, None).await? {
+        ComponentHandle::Resource(id) => Ok(id),
+        ComponentHandle::Composite(_) => bail!(
+            "Expected resource at {}, but found composite",
+            resource_path
         ),
     }
 }
