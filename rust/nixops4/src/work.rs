@@ -393,55 +393,6 @@ impl WorkContext {
         }
     }
 
-    /// Open the state resource referenced by the resource declaration under
-    /// `resource_path`, and read what it records about `resource_path`.
-    ///
-    /// With a `mutation_cap` the state resource is applied before it is
-    /// opened, because a state resource is a resource like any other and may
-    /// not exist yet, or need to be updated.
-    async fn tracking(
-        &self,
-        context: &TaskContext<Self>,
-        resource_path: &ComponentPath,
-        provider_info: &ResourceProviderInfo,
-        mutation_cap: Option<MutationCapability>,
-    ) -> Result<Tracking> {
-        let state_resource_path = match &provider_info.state {
-            Some(path) => path,
-            None => return Ok(Tracking::Untracked),
-        };
-
-        let state_resource_id = resolve_resource_path(context, state_resource_path)
-            .await
-            .with_context(|| {
-                format!(
-                    "Invalid state reference '{}' for resource {}",
-                    state_resource_path, resource_path
-                )
-            })?;
-
-        let state = run_state(
-            context,
-            state_resource_id,
-            state_resource_path.clone(),
-            mutation_cap,
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to start state provider '{}' for resource {}",
-                state_resource_path, resource_path
-            )
-        })?;
-
-        let handle = state.await?;
-
-        Ok(match handle.recorded(resource_path).await {
-            Some(recorded) => Tracking::Recorded { handle, recorded },
-            None => Tracking::Unrecorded { handle },
-        })
-    }
-
     /// Resolve a dependency by requiring the resource output value.
     async fn resolve_dependency(
         &self,
@@ -1060,14 +1011,12 @@ impl WorkContext {
             .resolve_resource_inputs(&context, id, &resource_path, Some(mutation_cap))
             .await?;
 
-        let (state, mut saved_past_resource) = match self
-            .tracking(&context, &resource_path, &provider_info, Some(mutation_cap))
-            .await?
-        {
-            Tracking::Untracked => (None, None),
-            Tracking::Unrecorded { handle } => (Some(handle), None),
-            Tracking::Recorded { handle, recorded } => (Some(handle), Some(recorded)),
-        };
+        let (state, mut saved_past_resource) =
+            match tracking(&context, &resource_path, &provider_info, Some(mutation_cap)).await? {
+                Tracking::Untracked => (None, None),
+                Tracking::Unrecorded { handle } => (Some(handle), None),
+                Tracking::Recorded { handle, recorded } => (Some(handle), Some(recorded)),
+            };
 
         let inputs = clone_result(inputs_thunk.force().await)?;
 
@@ -1700,6 +1649,53 @@ pub(crate) async fn load_member_resolved(
             dep.depends_on.name,
         ),
     }
+}
+
+/// Open the state resource referenced by the resource declaration under
+/// `resource_path`, and read what it records about `resource_path`.
+///
+/// With a `mutation_cap` the state resource is applied before it is opened,
+/// because a state resource is a resource like any other and may not exist
+/// yet, or need to be updated.
+pub(crate) async fn tracking(
+    dispatch: &impl Dispatch,
+    resource_path: &ComponentPath,
+    provider_info: &ResourceProviderInfo,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<Tracking> {
+    let state_resource_path = match &provider_info.state {
+        Some(path) => path,
+        None => return Ok(Tracking::Untracked),
+    };
+
+    let state_resource_id = resolve_resource_path(dispatch, state_resource_path)
+        .await
+        .with_context(|| {
+            format!(
+                "Invalid state reference '{}' for resource {}",
+                state_resource_path, resource_path
+            )
+        })?;
+
+    let handle = run_state(
+        dispatch,
+        state_resource_id,
+        state_resource_path.clone(),
+        mutation_cap,
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "Failed to start state provider '{}' for resource {}",
+            state_resource_path, resource_path
+        )
+    })?
+    .await?;
+
+    Ok(match handle.recorded(resource_path).await {
+        Some(recorded) => Tracking::Recorded { handle, recorded },
+        None => Tracking::Unrecorded { handle },
+    })
 }
 
 /// Resolve a component path to its eval resource ID.
