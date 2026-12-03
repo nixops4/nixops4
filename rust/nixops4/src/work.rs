@@ -22,13 +22,36 @@ use tracing::{info_span, Instrument as _};
 
 type CleanupTask = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send>;
 
-/// Capability token that grants permission to perform mutations (create/update/delete).
+/// Capability token that grants permission to perform mutations (create/update/delete)
+/// on resources.
 ///
-/// This type ensures at compile time that mutation operations can only be
-/// performed when explicitly authorized. Goals that perform mutations require
-/// this token, while Preview variants allow read-only introspection.
+/// It encodes an application-level constraint within nixops4's coordination logic.
+/// It does not control lower-level write operations.
+/// For instance, it is not required for state write operations, because
+/// information about resources can be discovered even when change is not the intent,
+/// and forbidding such information to be persisted is worse. (This will come up when
+/// resource read operations are used.)
+///
+/// This type does not carry any data or any real capability, so it does not by
+/// itself *enforce* the application-level requirement; for that it is reliant on
+/// both the creation and "consumption" side to be correct and complete. Specifically:
+/// - nixops4 must only call mutating nixops4-resource-runner operations while it holds
+///   the token.
+/// - `MutationCapability` must only be created at the CLI layer by commands whose
+///   intent is clearly to make changes to resources.
+///
+/// Some operations have a mutating and non-mutating variant, indicated by an
+/// `Option<MutationCapability>` parameter.
+/// To help readability, and highlight the lack of mutation, use [`READ_ONLY`] instead of
+/// `None` for the non-mutating call.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct MutationCapability;
+
+/// `None`, but for [`MutationCapability`] only.
+///
+/// By naming it, the intent is clear, and when used, makes the origins of read-only
+/// intent easy to find.
+pub const READ_ONLY: Option<MutationCapability> = None;
 
 /// How a resource is accounted for.
 pub(crate) enum Tracking {
@@ -381,7 +404,7 @@ impl WorkContext {
         }
         let (parent_path, name) = composite_path.parent().unwrap();
         let parent_id = Box::pin(self.get_composite_id(context, &parent_path)).await?;
-        let handle = load_member_resolved(context, parent_id, name, None).await?;
+        let handle = load_member_resolved(context, parent_id, name, READ_ONLY).await?;
         match handle {
             ComponentHandle::Composite(id) => Ok(id),
             ComponentHandle::Resource(_) => {
@@ -486,7 +509,7 @@ impl WorkContext {
 
         // List and partition members (preview mode: returns structural dependency if blocked)
         let (resources, nested_composites) = match self
-            .list_members_partitioned(&context, composite_id, &composite_path, None)
+            .list_members_partitioned(&context, composite_id, &composite_path, READ_ONLY)
             .await?
         {
             Ok(partitioned) => partitioned,
@@ -1171,7 +1194,7 @@ impl WorkContext {
             None => {
                 // Read-only path: resolve inputs without applying
                 let (provider_info, inputs_thunk) = self
-                    .resolve_resource_inputs(&context, id, &path, None)
+                    .resolve_resource_inputs(&context, id, &path, READ_ONLY)
                     .await?;
                 let inputs = clone_result(inputs_thunk.force().await)?;
                 let resource = declared_resource(provider_info.resource_type.clone(), inputs);
@@ -1709,7 +1732,7 @@ pub(crate) async fn resolve_resource_path(
 
     let parent_id = resolve_composite_path(dispatch, parent_path).await?.await?;
 
-    match load_member_resolved(dispatch, parent_id, name, None).await? {
+    match load_member_resolved(dispatch, parent_id, name, READ_ONLY).await? {
         ComponentHandle::Resource(id) => Ok(id),
         ComponentHandle::Composite(_) => bail!(
             "Expected resource at {}, but found composite",
