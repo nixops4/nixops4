@@ -1114,7 +1114,7 @@ impl WorkContext {
                         };
                         if current_resource != past_resource {
                             state_handle
-                                .resource_event(
+                                .record_resource_event(
                                     &resource_path,
                                     "update",
                                     Some(&past_resource),
@@ -1137,7 +1137,12 @@ impl WorkContext {
                             output_properties: outputs.clone(),
                         };
                         state_handle
-                            .resource_event(&resource_path, "create", None, &current_resource)
+                            .record_resource_event(
+                                &resource_path,
+                                "create",
+                                None,
+                                &current_resource,
+                            )
                             .await?;
                         outputs
                     }

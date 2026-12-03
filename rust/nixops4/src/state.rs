@@ -170,7 +170,9 @@ impl StateHandle {
         Ok(())
     }
 
-    pub async fn resource_event(
+    /// Send `event` for `current_resource` to the state provider, and update
+    /// the state held here once the provider has accepted it.
+    pub async fn record_resource_event(
         &self,
         resource_path: &ComponentPath,
         event: &str,
