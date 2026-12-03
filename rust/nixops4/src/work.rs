@@ -1271,13 +1271,7 @@ impl WorkContext {
                     .resolve_resource_inputs(&context, id, &path, None)
                     .await?;
                 let inputs = clone_result(inputs_thunk.force().await)?;
-                let resource = nixops4_resource::schema::v0::ExtantResource {
-                    input_properties: nixops4_resource::schema::v0::InputProperties(inputs),
-                    output_properties: None,
-                    type_: nixops4_resource::schema::v0::ResourceType(
-                        provider_info.resource_type.clone(),
-                    ),
-                };
+                let resource = declared_resource(provider_info.resource_type.clone(), inputs);
 
                 (resource, provider_info)
             }
@@ -1717,6 +1711,19 @@ async fn request_resource_input_values(
         value_futs.insert(name, value_fut);
     }
     Ok(value_futs)
+}
+
+/// Build an `ExtantResource` from the deployment's declaration alone, with no
+/// output properties.
+pub(crate) fn declared_resource(
+    resource_type: String,
+    inputs: serde_json::Map<String, Value>,
+) -> nixops4_resource::schema::v0::ExtantResource {
+    nixops4_resource::schema::v0::ExtantResource {
+        type_: nixops4_resource::schema::v0::ResourceType(resource_type),
+        input_properties: nixops4_resource::schema::v0::InputProperties(inputs),
+        output_properties: None,
+    }
 }
 
 /// Ask the evaluator to resolve a component path to a composite ID.
