@@ -282,29 +282,6 @@ impl WorkContext {
             .with_context(|| format!("Error while listing members of {}", composite_path))
     }
 
-    /// Load a single member via LoadMember goal.
-    async fn load_member(
-        &self,
-        context: &TaskContext<Self>,
-        composite_id: Id<CompositeType>,
-        name: &str,
-        mutation_cap: Option<MutationCapability>,
-    ) -> Result<ComponentHandle> {
-        match load_member(context, composite_id, name.to_string(), mutation_cap)
-            .await?
-            .await
-            .with_context(|| format!("Error while loading member '{}'", name))?
-        {
-            Ok(handle) => Ok(handle),
-            Err(dep) => bail!(
-                "Structural dependency while loading member '{}' (depends on {}.{})",
-                name,
-                dep.depends_on.resource,
-                dep.depends_on.name,
-            ),
-        }
-    }
-
     /// Load all members in parallel and partition by kind, preserving typed IDs.
     /// Returns Err(PreviewItem) if any member has a structural dependency (preview mode).
     async fn load_and_partition_members(
@@ -404,7 +381,7 @@ impl WorkContext {
         }
         let (parent_path, name) = composite_path.parent().unwrap();
         let parent_id = Box::pin(self.get_composite_id(context, &parent_path)).await?;
-        let handle = self.load_member(context, parent_id, name, None).await?;
+        let handle = load_member_resolved(context, parent_id, name, None).await?;
         match handle {
             ComponentHandle::Composite(id) => Ok(id),
             ComponentHandle::Resource(_) => {
@@ -426,7 +403,7 @@ impl WorkContext {
             .parent()
             .ok_or_else(|| anyhow::anyhow!("Cannot get resource ID for root path"))?;
         let parent_id = self.get_composite_id(context, &parent_path).await?;
-        let handle = self.load_member(context, parent_id, name, None).await?;
+        let handle = load_member_resolved(context, parent_id, name, None).await?;
         match handle {
             ComponentHandle::Resource(id) => Ok(id),
             ComponentHandle::Composite(_) => {
@@ -1723,6 +1700,28 @@ pub(crate) fn declared_resource(
         type_: nixops4_resource::schema::v0::ResourceType(resource_type),
         input_properties: nixops4_resource::schema::v0::InputProperties(inputs),
         output_properties: None,
+    }
+}
+
+/// Load a member, turning a structural dependency into a normal error.
+pub(crate) async fn load_member_resolved(
+    dispatch: &impl Dispatch,
+    composite_id: Id<CompositeType>,
+    name: &str,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<ComponentHandle> {
+    match load_member(dispatch, composite_id, name.to_string(), mutation_cap)
+        .await?
+        .await
+        .with_context(|| format!("Error while loading member '{}'", name))?
+    {
+        Ok(handle) => Ok(handle),
+        Err(dep) => bail!(
+            "Structural dependency while loading member '{}' (depends on {}.{})",
+            name,
+            dep.depends_on.resource,
+            dep.depends_on.name,
+        ),
     }
 }
 
