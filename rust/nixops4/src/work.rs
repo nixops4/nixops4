@@ -1352,11 +1352,12 @@ impl WorkContext {
     ///
     /// With a `MutationCapability` the resource is applied first, because a
     /// state resource is a resource like any other and may not exist yet.
-    /// Without one it stays unapplied, and we don't pass any recorded outputs
-    /// that may be stale.
-    // TODO: pass stale outputs or outputs from the read operation when read-only?
-    //       a state provider could work around this and read on its own but that
-    //       loses the read result, or duplicates the read work.
+    /// Without one it stays unapplied. The provider is then given what the
+    /// declared state resource records of it, or its declaration when it
+    /// does not declare `state`. It fails when that state resource holds no live
+    /// record of it, or records another type. See `unapplied_resource`.
+    // TODO: an untracked state resource is opened with no outputs. Pass the
+    //       outputs of a read operation?
     async fn perform_run_state(
         &self,
         context: TaskContext<Self>,
@@ -1376,12 +1377,12 @@ impl WorkContext {
                     .await?
             }
             None => {
-                // Read-only path: resolve inputs without applying
-                let (_, inputs_thunk) = self
-                    .resolve_resource_inputs(&context, id, &path, READ_ONLY)
-                    .await?;
-                let inputs = clone_result(inputs_thunk.force().await)?;
-                declared_resource(provider_info.resource_type.clone(), inputs)
+                // Read-only path: the resource is not applied, so it is
+                // described by what its state resource records of it, or by
+                // its declaration when it has no state resource.
+                let (resource, _state_handle) =
+                    unapplied_resource(&context, id, &path, &provider_info).await?;
+                resource
             }
         };
 

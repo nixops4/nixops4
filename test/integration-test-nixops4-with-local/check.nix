@@ -1114,6 +1114,38 @@ runCommand "itest-nixops4-with-local"
       rm -f unrecordable-state.json unrecordable-dump.json
     )
 
+    h1 "READING A STATE RESOURCE THAT WAS NEVER APPLIED"
+    (
+      set -x
+      # innerState is tracked by outerState, which holds no record of it
+      # until it has been applied. Its declaration omits the outputs it
+      # wrote, so reading from that would be a guess, and this stops
+      # instead.
+
+      # The file has to exist and be readable for the read to get as far as
+      # looking for the record, so use a separate deployment to write it first.
+      nixops4 apply -v unappliedStateSetup --show-trace
+      test -f unapplied-state-outer.json
+
+      (
+        set +e
+        nixops4 state dump unappliedStateDeployment.innerState --show-trace 2> unapplied-state.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      cat unapplied-state.log
+      grep -F "Resource unappliedStateDeployment.innerState has no live record in unappliedStateDeployment.outerState to work from." unapplied-state.log
+
+      # The error terminated `dump` before anything would be created.
+      [[ ! -e unapplied-state-inner.json ]]
+
+      mv unapplied-state.log $out/logs/unapplied-state.stderr
+      rm -f unapplied-state-outer.json
+    )
+
     h1 STATE DUMP
     (
       set -x

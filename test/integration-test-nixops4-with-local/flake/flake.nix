@@ -560,6 +560,42 @@
                 };
               };
 
+            # Applied by the test, so that the state file below exists and can
+            # be read. Its records are of this deployment's own resources.
+            members.unappliedStateSetup =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "unapplied-state-outer.json";
+                };
+
+                members.marker = {
+                  type = providers.local.memo;
+                  state = members.state;
+                  inputs.initialize_with = "marker";
+                };
+              };
+
+            # Test case: a tracked state resource that is never applied, so
+            # the state resource tracking it holds no record of it. Never
+            # applied by the test; `outerState` names the file that
+            # unappliedStateSetup wrote.
+            members.unappliedStateDeployment =
+              { members, ... }:
+              {
+                members.outerState = {
+                  type = providers.local.state_file;
+                  inputs.name = "unapplied-state-outer.json";
+                };
+
+                members.innerState = {
+                  type = providers.fixture.stateful_state_file;
+                  state = members.outerState;
+                  inputs.name = "unapplied-state-inner.json";
+                };
+              };
+
             # Test case: the destroy command
             members.destroyDeployment =
               { members, ... }:
