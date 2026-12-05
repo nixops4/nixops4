@@ -1,7 +1,7 @@
 //! Dynamic shell completion for component paths.
 
 use crate::application;
-use crate::work::{list_members, load_member, resolve_composite_path};
+use crate::work::{list_members, load_member, resolve_composite_path, MemberPath};
 use clap_complete::engine::CompletionCandidate;
 use nixops4_core::eval_api::{ComponentHandle, ComponentPath};
 use std::ffi::OsStr;
@@ -133,9 +133,14 @@ async fn complete_with_mode(
         }
         1 => {
             let name = &filtered[0];
-            let member = load_member(tasks, composite_id, name.clone(), None)
-                .await?
-                .await?;
+            let member = load_member(
+                tasks,
+                composite_id,
+                MemberPath::new(&parent_component_path, name.clone()),
+                None,
+            )
+            .await?
+            .await?;
             let full_path = format_path(parent_path, name);
 
             match member {
