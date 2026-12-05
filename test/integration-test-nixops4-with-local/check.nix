@@ -732,6 +732,33 @@ runCommand "itest-nixops4-with-local"
       rm -f nested-state-outer.json nested-state-inner.json nested-state-outer-dump.json
     )
 
+    h1 "ERROR HANDLING: A STATE RESOURCE REFUSES THE EVENT"
+    (
+      set -x
+      # The resource is created and then cannot be recorded, which is the
+      # one case where NixOps4 has lost information the user needs.
+      (
+        set +e
+        nixops4 apply -v refusedStateEventDeployment --show-trace 2> refused-state-event.stderr
+        [[ $? != 0 ]]
+      )
+
+      grep -F "refusing the state event, as the deployment asked" refused-state-event.stderr || {
+        echo "ERROR: Expected the provider's refusal"
+        cat refused-state-event.stderr
+        exit 1
+      }
+
+      grep -F "DATA LOSS: Failed to save state update for resource 'refusedStateEventDeployment.thing' (type: memo)" refused-state-event.stderr || {
+        echo "ERROR: Expected the data-loss report to name the resource and its type"
+        cat refused-state-event.stderr
+        exit 1
+      }
+
+      mv refused-state-event.stderr $out/logs/refused-state-event.stderr
+      rm -f refused-state-outer.json refused-state-inner.json
+    )
+
     h1 STATE DUMP
     (
       set -x

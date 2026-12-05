@@ -524,6 +524,30 @@
                 };
               };
 
+            # Test case: a state resource that refused the state event with an error,
+            # to test how this data loss situation is reported.
+            members.refusedStateEventDeployment =
+              { members, ... }:
+              {
+                members.outerState = {
+                  type = providers.local.state_file;
+                  inputs.name = "refused-state-outer.json";
+                };
+
+                members.state = {
+                  type = providers.fixture.stateful_state_file;
+                  state = members.outerState;
+                  inputs.name = "refused-state-inner.json";
+                  inputs.refuse_state_event = true;
+                };
+
+                members.thing = {
+                  type = providers.local.memo;
+                  state = members.state;
+                  inputs.initialize_with = "thing";
+                };
+              };
+
             # Test case: circular dependency between resources.
             # A's input depends on B's output, B's input depends on A's output.
             # Nix evaluation doesn't infinite loop because outputs are special thunks.
