@@ -45,6 +45,14 @@ in
               Path of the JSON document holding the stored state.
             '';
           };
+          refuse_state_event = mkOption {
+            type = types.bool;
+            default = false;
+            description = ''
+              Whether to fail every state event, so that a deployment can
+              exercise what NixOps4 reports when a state update is lost.
+            '';
+          };
         };
       };
       outputs = {

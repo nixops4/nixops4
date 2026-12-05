@@ -17,6 +17,8 @@ struct FixtureResourceProvider;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct StatefulStateFileInProperties {
     name: String,
+    #[serde(default)]
+    refuse_state_event: bool,
 }
 
 /// Deserialise a resource's input properties, the way
@@ -135,6 +137,12 @@ impl ResourceProvider for FixtureResourceProvider {
                     &request.resource.input_properties,
                     request.resource.type_.as_str(),
                 )?;
+                if p.refuse_state_event {
+                    bail!(
+                        "stateful_state_file {}: refusing the state event, as the deployment asked",
+                        p.name
+                    );
+                }
                 let mut state = read_state_document(p.name.as_str())?;
                 json_patch::patch(&mut state, &request.patch.0).context("applying state patch")?;
                 write_state_document(p.name.as_str(), &state)?;
