@@ -9,6 +9,9 @@ use nixops4_resource::schema::v0;
 use serde::Deserialize;
 use serde_json::Value;
 
+mod rename;
+use rename::{move_file, MoveError};
+
 mod state;
 use state::{StateEvent, StateEventMeta, StateEventStream, StateHandle, WaitMonitor};
 
@@ -99,10 +102,36 @@ impl nixops4_resource::framework::ResourceProvider for LocalResourceProvider {
         request: v0::CreateResourceRequest,
     ) -> Result<v0::CreateResourceResponse> {
         match request.type_.as_str() {
-            "file" => do_create(request, |p: FileInProperties| {
-                std::fs::write(&p.name, &p.contents)?;
-                Ok(FileOutProperties {})
-            }),
+            "file" => {
+                let is_stateful = request.is_stateful;
+                do_create(request, |p: FileInProperties| {
+                    if is_stateful {
+                        // Tracking lets this be strict: see the `file` docs
+                        // in nix/providers/local.nix.
+                        let mut file = OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&p.name)
+                            .map_err(|e| match e.kind() {
+                                io::ErrorKind::AlreadyExists => path_taken(p.name.as_str()),
+                                _ => anyhow::Error::new(e)
+                                    .context(format!("Could not create {}", p.name)),
+                            })?;
+                        if let Err(e) = file.write_all(p.contents.as_bytes()) {
+                            // Writing the contents failed. Removing the
+                            // file keeps an apply atomic-ish, so that the next
+                            // one does not bail on this bad pre-existing file.
+                            drop(file);
+                            let _ = std::fs::remove_file(&p.name);
+                            return Err(e).with_context(|| format!("Could not write {}", p.name));
+                        }
+                    } else {
+                        std::fs::write(&p.name, &p.contents)
+                            .with_context(|| format!("Could not write {}", p.name))?;
+                    }
+                    Ok(FileOutProperties {})
+                })
+            }
             "exec" => {
                 let is_stateful = request.is_stateful;
                 do_create(request, |p: ExecInProperties| {
@@ -161,9 +190,44 @@ impl nixops4_resource::framework::ResourceProvider for LocalResourceProvider {
         request: v0::UpdateResourceRequest,
     ) -> Result<v0::UpdateResourceResponse> {
         match request.resource.type_.as_str() {
-            "file" => {
-                bail!("Internal error: update called on stateless file resource");
-            }
+            "file" => do_update(&request, |p: FileInProperties| {
+                let previous = parse_input_properties::<FileInProperties>(
+                    &request.resource.input_properties,
+                    &request.resource.type_,
+                )?;
+                if previous.name != p.name {
+                    // The move comes before the write, so that a failed move
+                    // leaves the contents as they were.
+                    // A write that fails after the move leaves the file at
+                    // the new name, and the next update sees a move whose old
+                    // path is gone.
+                    // TODO: combined failure + response that reflects the changes that did go through.
+                    move_file(previous.name.as_path(), p.name.as_path())
+                        .map_err(|e| move_error(previous.name.as_str(), p.name.as_str(), e))?;
+                }
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(&p.name)
+                    .map_err(|e| match e.kind() {
+                        // A link whose target is gone is a file at this
+                        // path, and the open fails on the target, so its
+                        // `NotFound` is not about this path.
+                        // `symlink_metadata` tells the two apart without
+                        // following the link.
+                        io::ErrorKind::NotFound if std::fs::symlink_metadata(&p.name).is_err() => {
+                            anyhow::anyhow!(
+                                "Could not update {}, because it does not exist",
+                                p.name
+                            )
+                        }
+                        _ => anyhow::Error::new(e)
+                            .context(format!("Could not open {} to write it", p.name)),
+                    })?;
+                file.write_all(p.contents.as_bytes())
+                    .with_context(|| format!("Could not write {}", p.name))?;
+                Ok(FileOutProperties {})
+            }),
             "exec" => do_update(&request, |p: ExecInProperties| {
                 if p.once {
                     let previous_output_properties = request.resource.output_properties.as_ref().ok_or_else(|| {
@@ -427,6 +491,92 @@ fn remove_file_if_present(name: &str) -> Result<()> {
     }
 }
 
+fn path_taken(name: &str) -> anyhow::Error {
+    anyhow::anyhow!("Could not create {}, because it already exists", name)
+}
+
+fn missing_parent(path: &str) -> Option<&Path> {
+    match Path::new(path).parent() {
+        Some(dir) if !dir.as_os_str().is_empty() && !dir.is_dir() => Some(dir),
+        _ => None,
+    }
+}
+
+/// Say which of the two paths the file system shows as absent.
+fn move_missing_error(from: &str, to: &str, e: io::Error) -> anyhow::Error {
+    if let Some(dir) = missing_parent(to) {
+        return anyhow::anyhow!(
+            "Could not move {} to {}, because the directory {} does not exist",
+            from,
+            to,
+            dir.display()
+        );
+    }
+    if std::fs::symlink_metadata(from).is_err() {
+        // Speculation about the cause would prejudice
+        // the user's investigation, so the message must stay factual.
+        if std::fs::symlink_metadata(to).is_ok() {
+            return anyhow::anyhow!(
+                "Could not move {} to {}: {} does not exist, while {} does",
+                from,
+                to,
+                from,
+                to
+            );
+        }
+        return anyhow::anyhow!("Could not move {} to {}: {} does not exist", from, to, from);
+    }
+    anyhow::Error::new(e).context(format!("Could not move {} to {}", from, to))
+}
+
+/// Say why a file could not be moved to its new name.
+fn move_error(from: &str, to: &str, e: MoveError) -> anyhow::Error {
+    match e {
+        MoveError::Taken => anyhow::anyhow!(
+            "Could not move {} to {}, because {} already exists",
+            from,
+            to,
+            to
+        ),
+        MoveError::Missing(e) => move_missing_error(from, to, e),
+        MoveError::Rename(e) => {
+            anyhow::Error::new(e).context(format!("Could not move {} to {}", from, to))
+        }
+        MoveError::Link(e) => anyhow::Error::new(e).context(format!(
+            "Could not move {} to {}: could not link it there",
+            from, to
+        )),
+        MoveError::Read(e) => anyhow::Error::new(e).context(format!(
+            "Could not move {} to {}: could not read {}",
+            from, to, from
+        )),
+        MoveError::Create(e) => anyhow::Error::new(e).context(format!(
+            "Could not move {} to {}: could not create {}",
+            from, to, to
+        )),
+        MoveError::Copy(e) => anyhow::Error::new(e).context(format!(
+            "Could not move {} to {}: could not copy the contents",
+            from, to
+        )),
+        MoveError::Mode(e) => anyhow::Error::new(e).context(format!(
+            "Could not move {} to {}: could not set the mode on {}",
+            from, to, to
+        )),
+        MoveError::Sync(e) => anyhow::Error::new(e).context(format!(
+            "Could not move {} to {}: could not flush {} to disk",
+            from, to, to
+        )),
+        MoveError::RemoveAfterLink(e) => anyhow::Error::new(e).context(format!(
+            "Could not remove {} while moving it to {}, which is now a hard link to the same file",
+            from, to
+        )),
+        MoveError::RemoveAfterCopy(e) => anyhow::Error::new(e).context(format!(
+            "Could not remove {} while moving it to {}, which is now a copy of it",
+            from, to
+        )),
+    }
+}
+
 fn run_exec(p: ExecInProperties) -> Result<ExecOutProperties> {
     let mut command = std::process::Command::new(&p.executable);
     command.args(&p.args);
@@ -687,6 +837,383 @@ mod tests {
             "deployments": {},
         });
         assert!(state_records_any_resource(&state, "its state").unwrap());
+    }
+
+    /// An update of a `file` resource whose recorded name is `previous_name`
+    /// and whose declaration now says `name`.
+    fn file_update(previous_name: &str, name: &str, contents: &str) -> v0::UpdateResourceRequest {
+        let property = |name: &str, contents: &str| {
+            v0::InputProperties(serde_json::Map::from_iter([
+                ("name".to_string(), serde_json::json!(name)),
+                ("contents".to_string(), serde_json::json!(contents)),
+            ]))
+        };
+        v0::UpdateResourceRequest {
+            resource: v0::ExtantResource {
+                type_: v0::ResourceType("file".to_string()),
+                input_properties: property(previous_name, contents),
+                output_properties: None,
+                private_state: v0::PrivateState::NONE,
+            },
+            input_properties: property(name, contents),
+        }
+    }
+
+    /// A create of a `file` resource, tracked or not.
+    fn file_create(name: &str, contents: &str, is_stateful: bool) -> v0::CreateResourceRequest {
+        v0::CreateResourceRequest {
+            type_: v0::ResourceType("file".to_string()),
+            input_properties: v0::InputProperties(serde_json::Map::from_iter([
+                ("name".to_string(), serde_json::json!(name)),
+                ("contents".to_string(), serde_json::json!(contents)),
+            ])),
+            is_stateful,
+        }
+    }
+
+    #[tokio::test]
+    async fn file_create_refuses_a_path_that_is_taken_when_tracked() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("f.txt").to_str().unwrap().to_string();
+        std::fs::write(&name, "in the way").unwrap();
+
+        let err = LocalResourceProvider {}
+            .create(file_create(&name, "mine", true))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!("Could not create {}, because it already exists", name)
+        );
+        assert_eq!(std::fs::read_to_string(&name).unwrap(), "in the way");
+    }
+
+    #[tokio::test]
+    async fn file_create_writes_a_path_that_is_taken_when_untracked() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("f.txt").to_str().unwrap().to_string();
+        std::fs::write(&name, "in the way").unwrap();
+
+        LocalResourceProvider {}
+            .create(file_create(&name, "mine", false))
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&name).unwrap(), "mine");
+    }
+
+    #[tokio::test]
+    async fn file_update_moves_the_file_to_the_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        let to = dir.path().join("new.txt").to_str().unwrap().to_string();
+        std::fs::write(&from, "before").unwrap();
+
+        LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .unwrap();
+
+        assert!(!std::fs::exists(&from).unwrap());
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "after");
+    }
+
+    #[tokio::test]
+    async fn file_update_reports_a_file_whose_old_name_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        let to = dir.path().join("new.txt").to_str().unwrap().to_string();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!("Could not move {} to {}: {} does not exist", from, to, from)
+        );
+        assert!(!std::fs::exists(&to).unwrap());
+    }
+
+    #[tokio::test]
+    async fn file_update_leaves_a_file_it_did_not_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        let to = dir.path().join("new.txt").to_str().unwrap().to_string();
+        std::fs::write(&to, "in the way").unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not move {} to {}: {} does not exist, while {} does",
+                from, to, from, to
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "in the way");
+    }
+
+    #[tokio::test]
+    async fn file_update_reports_a_file_that_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("f.txt").to_str().unwrap().to_string();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&name, &name, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!("Could not update {}, because it does not exist", name)
+        );
+        assert!(!std::fs::exists(&name).unwrap());
+    }
+
+    #[tokio::test]
+    async fn file_update_writes_the_contents_under_an_unchanged_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("f.txt").to_str().unwrap().to_string();
+        std::fs::write(&name, "before").unwrap();
+
+        LocalResourceProvider {}
+            .update(file_update(&name, &name, "after"))
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&name).unwrap(), "after");
+    }
+
+    /// A dangling link is at the old path, so the move is of the link, not
+    /// of its missing target. A file at the new path makes the move refuse.
+    #[tokio::test]
+    async fn file_update_of_a_dangling_link_onto_a_taken_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        let to = dir.path().join("new.txt").to_str().unwrap().to_string();
+        std::os::unix::fs::symlink(dir.path().join("gone.txt"), &from).unwrap();
+        std::fs::write(&to, "in the way").unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not move {} to {}, because {} already exists",
+                from, to, to
+            )
+        );
+        // The link is still a link, and the file in the way is untouched.
+        assert!(std::fs::symlink_metadata(&from).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "in the way");
+    }
+
+    /// An empty new name is refused before the update touches the file.
+    #[tokio::test]
+    async fn file_update_to_an_empty_name_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        std::fs::write(&from, "before").unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, "", "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            "Could not deserialize input properties for file resource"
+        );
+        assert_eq!(err.root_cause().to_string(), "the name must not be empty");
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "before");
+    }
+
+    /// A move to another file system that cannot take the old file should
+    /// say which path it could not read.
+    #[tokio::test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "no second file system known on this platform"
+    )]
+    async fn file_update_reports_a_dangling_link_across_file_systems() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = crate::rename::tests::on_another_file_system(dir.path());
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        let to = other.path().join("new.txt").to_str().unwrap().to_string();
+        std::os::unix::fs::symlink(dir.path().join("gone.txt"), &from).unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .expect_err("expected an error");
+
+        // The move copies between file systems. The copy opens the old
+        // path, and a dangling link fails that open.
+        assert_eq!(
+            err.to_string(),
+            format!("Could not move {} to {}: could not read {}", from, to, from)
+        );
+        assert_eq!(
+            err.root_cause().to_string(),
+            "No such file or directory (os error 2)"
+        );
+    }
+
+    /// The path has a link whose target is gone. The write follows the
+    /// link and fails on the target, so the message is about opening the
+    /// path rather than a missing file. This test pins that message; a
+    /// better one could say that the path is a link with no target.
+    #[tokio::test]
+    async fn file_update_of_a_dangling_link_under_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("n.txt").to_str().unwrap().to_string();
+        std::os::unix::fs::symlink(dir.path().join("gone.txt"), &name).unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&name, &name, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!("Could not open {} to write it", name)
+        );
+        assert_eq!(
+            err.root_cause().to_string(),
+            "No such file or directory (os error 2)"
+        );
+        // Still a link, and its target was not created.
+        assert!(std::fs::symlink_metadata(&name).unwrap().is_symlink());
+        assert!(!std::fs::exists(dir.path().join("gone.txt")).unwrap());
+    }
+
+    /// The old path is a dangling link, which counts as a file there, so
+    /// the error is about the missing directory of the new path.
+    #[tokio::test]
+    async fn file_update_reports_a_missing_directory_for_a_dangling_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        let to = dir
+            .path()
+            .join("nodir/new.txt")
+            .to_str()
+            .unwrap()
+            .to_string();
+        std::os::unix::fs::symlink(dir.path().join("gone.txt"), &from).unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not move {} to {}, because the directory {} does not exist",
+                from,
+                to,
+                dir.path().join("nodir").display()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn file_update_reports_a_missing_directory_of_the_new_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        let to = dir
+            .path()
+            .join("nodir/new.txt")
+            .to_str()
+            .unwrap()
+            .to_string();
+        std::fs::write(&from, "before").unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not move {} to {}, because the directory {} does not exist",
+                from,
+                to,
+                dir.path().join("nodir").display()
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "before");
+    }
+
+    /// A write that fails after the move leaves the file at the new name, and
+    /// the update that follows says so.
+    #[tokio::test]
+    async fn file_update_after_a_move_and_a_failed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        let to = dir.path().join("new.txt").to_str().unwrap().to_string();
+        // A directory moves like a file, and a write to it fails, so the
+        // move goes through and the write does not.
+        std::fs::create_dir(&from).unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!("Could not open {} to write it", to)
+        );
+        assert_eq!(err.root_cause().to_string(), "Is a directory (os error 21)");
+        assert!(std::fs::metadata(&to).unwrap().is_dir());
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not move {} to {}: {} does not exist, while {} does",
+                from, to, from, to
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn file_update_refuses_a_name_that_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.txt").to_str().unwrap().to_string();
+        let to = dir.path().join("new.txt").to_str().unwrap().to_string();
+        std::fs::write(&from, "before").unwrap();
+        std::fs::write(&to, "in the way").unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(file_update(&from, &to, "after"))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not move {} to {}, because {} already exists",
+                from, to, to
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "before");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "in the way");
     }
 
     #[tokio::test]

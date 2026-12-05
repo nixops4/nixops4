@@ -34,6 +34,16 @@ in
             type = types.str;
             description = ''
               The path to the file to create or manage.
+
+              If this file is untracked (no `state`), it is written on every apply, whatever is at the path.
+
+              If this file is tracked, by setting `state` to a state resource, then that enables the following behaviors:
+              - The file is only created when it has not been created before.
+              - If you change the path, the file is moved to the new path.
+              - In all cases, an unexpected pre-existing file at the (new) path is an error, and so is a file that has gone missing.
+              - A missing file is reported when the path or the contents change. An apply that changes neither input is skipped (as any resource would), so a removed file may go unnoticed. See [Skipping Unchanged Resources](../../concept/resource.md#skipping-unchanged-resources).
+
+              Do not provide user inputs in `name`. Do not point `name` at a symlink; symlinks are currently handled inconsistently.
             '';
           };
           contents = mkOption {
