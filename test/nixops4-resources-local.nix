@@ -38,6 +38,37 @@ runCommand "check-nixops4-resources-local"
     echo -n hi > expected
     (set -x; diff expected test.txt)
 
+    # A tracked file is renamed when its declared name changes, which is
+    # possible because the previous inputs say which file it was. The contents
+    # change in the same update, as they may in practice.
+
+    nixops4-resource-runner create \
+      --provider-exe nixops4-resources-local \
+      --type file \
+      --stateful \
+      --input-str name rename-src.txt \
+      --input-str contents hi \
+      > file_rename_create.json
+
+    # A mode that a newly written file cannot have, so that the destination
+    # can be told apart from one written from scratch.
+    chmod 700 rename-src.txt
+
+    nixops4-resource-runner update \
+      --provider-exe nixops4-resources-local \
+      --type file \
+      --inputs-json '{"name": "rename-dst.txt", "contents": "renamed"}' \
+      --previous-inputs-json '{"name": "rename-src.txt", "contents": "hi"}' \
+      --previous-outputs-json '{}' \
+      > file_rename.json
+    cat file_rename.json
+
+    (set -x; jq -e '. == { "outputProperties": { }, "privateState": null }' file_rename.json)
+    echo -n renamed > expected_renamed
+    (set -x; diff expected_renamed rename-dst.txt)
+    [[ ! -e rename-src.txt ]]
+    [[ "700" == "$(stat -c %a rename-dst.txt)" ]]
+
     # Test "exec" resource
 
     nixops4-resource-runner create \
@@ -148,21 +179,21 @@ runCommand "check-nixops4-resources-local"
     # stderr should contain the specific error
     grep -F "exec resource with once=true requires state (use isStateful)" exec_once_stateless_err.log
 
-    # Test that stateless resources bail on update
+    # An update that keeps the name writes the file where it is
 
-    (
-      set +e
-      nixops4-resource-runner update \
-        --provider-exe nixops4-resources-local \
-        --type file \
-        --inputs-json '{"name": "/tmp/test", "contents": "new"}' \
-        --previous-inputs-json '{"name": "/tmp/test", "contents": "old"}' \
-        --previous-outputs-json '{}' \
-        > file_update_out.json 2> file_update_err.log
-      [[ $? == 1 ]]
-    )
-    [[ ! -s file_update_out.json ]]
-    grep -F "Internal error: update called on stateless file resource" file_update_err.log
+    echo -n old > inplace.txt
+    nixops4-resource-runner update \
+      --provider-exe nixops4-resources-local \
+      --type file \
+      --inputs-json '{"name": "inplace.txt", "contents": "new"}' \
+      --previous-inputs-json '{"name": "inplace.txt", "contents": "old"}' \
+      --previous-outputs-json '{}' \
+      > file_inplace.json
+    cat file_inplace.json
+
+    (set -x; jq -e '. == { "outputProperties": { }, "privateState": null }' file_inplace.json)
+    echo -n new > expected_new
+    (set -x; diff expected_new inplace.txt)
 
     # Test that memo resource bails when created statelessly
 
@@ -177,6 +208,30 @@ runCommand "check-nixops4-resources-local"
     )
     [[ ! -s memo_stateless_out.json ]]
     grep -F "memo resources require state (isStateful must be true)" memo_stateless_err.log
+
+    # Test "file" resource - a tracked create whose write fails removes the
+    # empty file it made, so that a retry does not find the path taken.
+    # A file size limit of zero makes the write fail. Without the trap, the
+    # signal kills the provider instead, and the create reports that.
+
+    # The limit applies to the subshell and what it starts, so the log is
+    # written through a pipe by a process outside it.
+    (
+      trap "" XFSZ
+      ulimit -f 0
+      set +e
+      nixops4-resource-runner create \
+        --provider-exe nixops4-resources-local \
+        --type file \
+        --stateful \
+        --input-str name limited.txt \
+        --input-str contents hi
+      echo "rc=$?"
+    ) 2>&1 | tee file_limited.log
+    grep -F "Could not write limited.txt" file_limited.log
+    grep -F "File too large (os error 27)" file_limited.log
+    grep -Fx "rc=1" file_limited.log
+    [[ ! -e limited.txt ]]
 
     # Test "state_file" resource - create new state file
 

@@ -596,6 +596,25 @@
                 };
               };
 
+            # Test case: editing the declaration of a tracked resource.
+            # The state records the previous name, so the provider can rename
+            # the file it already made.
+            members.renameTrackedDeployment =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "rename-tracked-state.json";
+                };
+
+                members.tracked = {
+                  type = providers.local.file;
+                  state = members.state;
+                  inputs.name = import ./rename-tracked-name.nix;
+                  inputs.contents = import ./rename-tracked-contents.nix;
+                };
+              };
+
             # Test case: the destroy command
             members.destroyDeployment =
               { members, ... }:

@@ -945,6 +945,67 @@ runCommand "itest-nixops4-with-local"
       rm -f rename-stateless-before.txt rename-stateless-after.txt
     )
 
+    h1 "RENAMING A TRACKED FILE"
+    (
+      set -x
+      # The tracked case of "Changing a Declaration" in
+      # doc/manual/src/concept/resource.md: the state records the previous
+      # name, so the provider renames the file it made.
+
+      nixops4 apply -v renameTrackedDeployment --show-trace
+      [[ "tracked" == "$(cat rename-tracked-before.txt)" ]]
+
+      echo '"rename-tracked-after.txt"' > rename-tracked-name.nix
+      nixops4 apply -v renameTrackedDeployment --show-trace
+
+      [[ "tracked" == "$(cat rename-tracked-after.txt)" ]]
+      [[ ! -e rename-tracked-before.txt ]]
+
+      # The record follows the rename, which is what a later destroy goes by.
+      nixops4 state dump renameTrackedDeployment.state --show-trace > rename-tracked-dump.json
+      jq -e '.deployments.renameTrackedDeployment.resources.tracked.input_properties.name == "rename-tracked-after.txt"' \
+        rename-tracked-dump.json
+
+      nixops4 resource destroy renameTrackedDeployment.tracked --show-trace
+      [[ ! -e rename-tracked-after.txt ]]
+
+      nixops4 state dump renameTrackedDeployment.state --show-trace > rename-tracked-dump.json
+      jq -e '.deployments.renameTrackedDeployment.resources | has("tracked") | not' \
+        rename-tracked-dump.json
+
+      rm -f rename-tracked-state.json rename-tracked-dump.json
+    )
+
+    h2 "A tracked file that is gone is not made again"
+    (
+      set -x
+      # The record says this resource made the file, so an update does not
+      # treat its absence as a file to create.
+
+      echo '"rename-tracked-before.txt"' > rename-tracked-name.nix
+      nixops4 apply -v renameTrackedDeployment --show-trace
+      rm rename-tracked-before.txt
+
+      # Changed contents, so that an update is sent at all.
+      echo '"tracked again"' > rename-tracked-contents.nix
+      (
+        set +e
+        nixops4 apply -v renameTrackedDeployment --show-trace 2> tracked-gone-update.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+        set -e
+        grep -F "Could not update rename-tracked-before.txt, because it does not exist" tracked-gone-update.log
+      )
+      echo '"tracked"' > rename-tracked-contents.nix
+      [[ ! -e rename-tracked-before.txt ]]
+
+      mv tracked-gone-update.log $out/logs/tracked-file-gone-update.stderr
+      rm -f rename-tracked-state.json
+    )
+
     h1 DESTROY
 
     # Setup for the cases below, which do not yet bring up the deployment

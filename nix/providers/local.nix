@@ -34,6 +34,13 @@ in
             type = types.str;
             description = ''
               The path to the file to create or manage.
+
+              If this file is untracked (no `state`), it is written on every apply, whatever is at the path.
+
+              If this file is tracked, by setting `state` to a state resource, then that resource records which file this is, and
+              - the file is only created when it has not been created before
+              - if you change the path, the file is moved to the new path, and
+              - in all cases, an unexpected pre-existing file at the (new) path is an error, and so is a file that has gone missing. A missing file is reported when the path or the contents change. An apply that changes neither sends no update at all, so it passes a missing file by: see [Skipping Unchanged Resources](../../concept/resource.md#skipping-unchanged-resources).
             '';
           };
           contents = mkOption {
