@@ -178,7 +178,7 @@ pub enum Goal {
     /// This is the fine-grained memoizable unit - no mutation_cap so same ID is reused.
     AssignMemberId(Id<CompositeType>, String),
     /// Load a member, potentially resolving dependencies. Defers to AssignMemberId for the ID.
-    LoadMember(Id<CompositeType>, String, Option<MutationCapability>),
+    LoadMember(Id<CompositeType>, MemberPath, Option<MutationCapability>),
     /// Get resource provider info for a loaded resource.
     /// Note: path is only used for logging; id is the source of truth.
     GetResourceProviderInfo(Id<ResourceType>, ComponentPath, Option<MutationCapability>),
@@ -234,11 +234,11 @@ impl Display for Goal {
                     parent_id.num()
                 )
             }
-            Goal::LoadMember(parent_id, name, _cap) => {
+            Goal::LoadMember(parent_id, path, _cap) => {
                 write!(
                     f,
-                    "Load member '{}' from composite {}",
-                    name,
+                    "Load member {} from composite {}",
+                    path.as_path(),
                     parent_id.num()
                 )
             }
@@ -348,7 +348,6 @@ impl WorkContext {
         list_members(context, composite_id, composite_path.clone(), mutation_cap)
             .await?
             .await
-            .with_context(|| format!("Error while listing members of {}", composite_path))
     }
 
     /// Load all members in parallel and partition by kind, preserving typed IDs.
@@ -357,6 +356,7 @@ impl WorkContext {
         &self,
         context: &TaskContext<Self>,
         composite_id: Id<CompositeType>,
+        composite_path: &ComponentPath,
         names: Vec<String>,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<
@@ -371,7 +371,13 @@ impl WorkContext {
         // Ask for all of them before awaiting any, so that they load in parallel
         let mut loading = BTreeMap::new();
         for name in names {
-            let member = load_member(context, composite_id, name.clone(), mutation_cap).await?;
+            let member = load_member(
+                context,
+                composite_id,
+                MemberPath::new(composite_path, name.clone()),
+                mutation_cap,
+            )
+            .await?;
             loading.insert(name, member);
         }
 
@@ -423,7 +429,7 @@ impl WorkContext {
         };
 
         let (resources, composites) = match self
-            .load_and_partition_members(context, composite_id, names, mutation_cap)
+            .load_and_partition_members(context, composite_id, composite_path, names, mutation_cap)
             .await?
         {
             Ok(partitioned) => partitioned,
@@ -450,7 +456,8 @@ impl WorkContext {
         }
         let (parent_path, name) = composite_path.parent().unwrap();
         let parent_id = Box::pin(self.get_composite_id(context, &parent_path)).await?;
-        let handle = load_member_resolved(context, parent_id, name, READ_ONLY).await?;
+        let path = MemberPath::new(&parent_path, name.to_string());
+        let handle = load_member_resolved(context, parent_id, path, READ_ONLY).await?;
         match handle {
             ComponentHandle::Composite(id) => Ok(id),
             ComponentHandle::Resource(_) => {
@@ -500,6 +507,7 @@ impl WorkContext {
     async fn eval_list_members(
         &self,
         composite_id: Id<CompositeType>,
+        composite_path: &ComponentPath,
     ) -> Result<StepResult<Vec<String>>> {
         let msg_id = self.eval_sender.next_id();
         let rx = self.id_subscriptions.subscribe(vec![msg_id.num()]).await;
@@ -513,7 +521,9 @@ impl WorkContext {
                 .await
                 .context("waiting for ListMembers response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => {
+                    bail!("while evaluating the members of {}: {}", composite_path, e)
+                }
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ListMembers(step_result) => {
@@ -678,7 +688,9 @@ impl WorkContext {
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
         loop {
-            let step = self.eval_list_members(composite_id).await?;
+            let step = self
+                .eval_list_members(composite_id, &composite_path)
+                .await?;
             match step {
                 StepResult::Done(names) => {
                     return Ok(Outcome::MembersListed(Ok(names)));
@@ -735,7 +747,7 @@ impl WorkContext {
     async fn eval_get_component_kind(
         &self,
         id: Id<AnyType>,
-        name: &str,
+        path: &ComponentPath,
     ) -> Result<StepResult<ComponentHandle>> {
         let message_id: Id<MessageType> = self.eval_sender.next_id();
         let rx = self
@@ -756,7 +768,7 @@ impl WorkContext {
                 .context("waiting for GetComponentKind response")?;
             match r {
                 EvalResponse::Error(_id, e) => {
-                    bail!("while getting the kind of member {}: {}", name, e)
+                    bail!("while evaluating the kind of member {}: {}", path, e)
                 }
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
@@ -778,16 +790,17 @@ impl WorkContext {
         &self,
         context: TaskContext<Self>,
         parent_id: Id<CompositeType>,
-        name: String,
+        path: MemberPath,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
+        let name = path.name().to_string();
         // Get stable ID from AssignMemberId (also kicks off eval)
         let id = assign_member_id(&context, parent_id, name.clone())
             .await?
             .await?;
 
         loop {
-            let step = self.eval_get_component_kind(id, &name).await?;
+            let step = self.eval_get_component_kind(id, path.as_path()).await?;
             match step {
                 StepResult::Done(handle) => {
                     return Ok(Outcome::MemberLoaded(Ok(handle)));
@@ -817,6 +830,7 @@ impl WorkContext {
     async fn eval_get_resource_provider_info(
         &self,
         id: Id<ResourceType>,
+        resource_path: &ComponentPath,
     ) -> Result<StepResult<ResourceProviderInfo>> {
         let msg_id = self.eval_sender.next_id();
         let rx = self.id_subscriptions.subscribe(vec![msg_id.num()]).await;
@@ -830,7 +844,13 @@ impl WorkContext {
                 .await
                 .context("waiting for GetResourceProviderInfo response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("while getting provider info: {}", e),
+                EvalResponse::Error(_id, e) => {
+                    bail!(
+                        "while evaluating the provider of resource {}: {}",
+                        resource_path,
+                        e
+                    )
+                }
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ResourceProviderInfo(step_result) => {
@@ -855,11 +875,14 @@ impl WorkContext {
         &self,
         context: TaskContext<Self>,
         id: Id<ResourceType>,
-        _resource_path: ComponentPath,
+        resource_path: ComponentPath,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
         loop {
-            match self.eval_get_resource_provider_info(id).await? {
+            match self
+                .eval_get_resource_provider_info(id, &resource_path)
+                .await?
+            {
                 StepResult::Done(info) => return Ok(Outcome::ResourceProviderInfo(info)),
                 StepResult::Needs(dep) => {
                     match self
@@ -883,6 +906,7 @@ impl WorkContext {
     async fn eval_list_resource_inputs(
         &self,
         id: Id<ResourceType>,
+        resource_path: &ComponentPath,
     ) -> Result<StepResult<Vec<String>>> {
         let msg_id = self.eval_sender.next_id();
         let rx = self.id_subscriptions.subscribe(vec![msg_id.num()]).await;
@@ -896,7 +920,13 @@ impl WorkContext {
                 .await
                 .context("waiting for ListResourceInputs response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("while listing resource inputs: {}", e),
+                EvalResponse::Error(_id, e) => {
+                    bail!(
+                        "while evaluating the inputs of resource {}: {}",
+                        resource_path,
+                        e
+                    )
+                }
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ListResourceInputs(step_result) => {
@@ -921,11 +951,11 @@ impl WorkContext {
         &self,
         context: TaskContext<Self>,
         id: Id<ResourceType>,
-        _resource_path: ComponentPath,
+        resource_path: ComponentPath,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
         loop {
-            match self.eval_list_resource_inputs(id).await? {
+            match self.eval_list_resource_inputs(id, &resource_path).await? {
                 StepResult::Done(input_names) => {
                     return Ok(Outcome::ResourceInputsListed(input_names))
                 }
@@ -952,7 +982,7 @@ impl WorkContext {
         &self,
         context: TaskContext<Self>,
         id: Id<ResourceType>,
-        _resource_path: ComponentPath,
+        resource_path: ComponentPath,
         input_name: String,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
@@ -976,8 +1006,9 @@ impl WorkContext {
                 .context("waiting for GetResourceInputValue response")?;
             match r {
                 EvalResponse::Error(_id, e) => bail!(
-                    "while evaluating resource input value {}: {}",
+                    "while evaluating input '{}' of resource {}: {}",
                     input_name,
+                    resource_path,
                     e
                 ),
                 EvalResponse::QueryResponse(_id, query_response_value) => {
@@ -1397,8 +1428,8 @@ impl TaskWork for WorkContext {
                     .instrument(info_span!("Assigning member ID"))
                     .await
             }
-            Goal::LoadMember(parent_id, name, mutation_cap) => {
-                self.perform_load_member(context, parent_id, name, mutation_cap)
+            Goal::LoadMember(parent_id, path, mutation_cap) => {
+                self.perform_load_member(context, parent_id, path, mutation_cap)
                     .instrument(info_span!("Loading member"))
                     .await
             }
@@ -1658,14 +1689,14 @@ async fn assign_member_id(
 pub(crate) async fn load_member(
     dispatch: &impl Dispatch,
     id: Id<CompositeType>,
-    name: String,
+    path: MemberPath,
     mutation_cap: Option<MutationCapability>,
 ) -> Result<
     impl Future<Output = Result<std::result::Result<ComponentHandle, StructuralDependency>>> + 'static,
 > {
     request(
         dispatch,
-        Goal::LoadMember(id, name, mutation_cap),
+        Goal::LoadMember(id, path, mutation_cap),
         "LoadMember",
         |outcome| match outcome {
             Outcome::MemberLoaded(handle) => Some(handle.clone()),
@@ -1808,10 +1839,11 @@ pub(crate) fn declared_resource(
 pub(crate) async fn load_member_resolved(
     dispatch: &impl Dispatch,
     composite_id: Id<CompositeType>,
-    name: &str,
+    path: MemberPath,
     mutation_cap: Option<MutationCapability>,
 ) -> Result<ComponentHandle> {
-    match load_member(dispatch, composite_id, name.to_string(), mutation_cap)
+    let name = path.name().to_string();
+    match load_member(dispatch, composite_id, path, mutation_cap)
         .await?
         .await
         .with_context(|| format!("Error while loading member '{}'", name))?
@@ -1892,7 +1924,7 @@ fn check_recorded_type(
 }
 
 /// A path with a parent, so it names a member of the composite at that parent.
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) struct MemberPath(ComponentPath);
 
 impl MemberPath {
@@ -1901,9 +1933,20 @@ impl MemberPath {
         path.parent().is_some().then_some(Self(path))
     }
 
+    /// Construct the path of `name` in `parent`.
+    pub(crate) fn new(parent: &ComponentPath, name: String) -> Self {
+        Self(parent.child(name))
+    }
+
     /// The composite that holds the member, and its name in it.
     fn split(&self) -> (ComponentPath, &str) {
         self.0.parent().expect("a MemberPath has a parent")
+    }
+
+    /// The member's name in the composite that holds it; last item of the path.
+    pub(crate) fn name(&self) -> &str {
+        let (_, name) = self.split();
+        name
     }
 
     /// The path itself. A `MemberPath` is a `ComponentPath`.
@@ -1948,9 +1991,9 @@ pub(crate) async fn resolve_resource(
     dispatch: &impl Dispatch,
     path: &MemberPath,
 ) -> Result<std::result::Result<Id<ResourceType>, ResourceResolutionError>> {
-    let (parent_path, name) = path.split();
+    let (parent_path, _) = path.split();
     let parent_id = resolve_composite_path(dispatch, parent_path).await?.await?;
-    let loaded = load_member(dispatch, parent_id, name.to_string(), READ_ONLY).await?;
+    let loaded = load_member(dispatch, parent_id, path.clone(), READ_ONLY).await?;
     Ok(into_resource(loaded.await?))
 }
 
@@ -1977,7 +2020,7 @@ pub(crate) async fn resolve_resource_path(
     let parent_id = resolve_composite_path(dispatch, parent_path).await?.await?;
     // Resolving the parent loads a member for each ancestor, and puts its
     // own context on those, so this context covers this load alone.
-    let loaded = load_member(dispatch, parent_id, name.to_string(), READ_ONLY)
+    let loaded = load_member(dispatch, parent_id, resource_path.clone(), READ_ONLY)
         .await?
         .await
         .with_context(|| format!("Error while loading member '{}'", name))?;

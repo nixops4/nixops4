@@ -515,19 +515,19 @@ runCommand "itest-nixops4-with-local"
       }
 
       assert_eval_error evalErrorInMember \
-        "while getting the kind of member bad:" boom-member
+        "while evaluating the kind of member evalErrorInMember.bad:" boom-member
       # A throwing `type` surfaces through the kind request as well, because
       # the module system forces the member's `_export` to answer it.
       assert_eval_error evalErrorInType \
-        "while getting the kind of member bad:" boom-type
+        "while evaluating the kind of member evalErrorInType.bad:" boom-type
       assert_eval_error evalErrorInState \
-        "while getting provider info:" boom-state
+        "while evaluating the provider of resource evalErrorInState.bad:" boom-state
       assert_eval_error evalErrorListMembers \
-        "Error while listing members of evalErrorListMembers" boom-list-members
+        "while evaluating the members of evalErrorListMembers:" boom-list-members
       assert_eval_error evalErrorInInputs \
-        "while listing resource inputs:" boom-inputs
+        "while evaluating the inputs of resource evalErrorInInputs.bad:" boom-inputs
       assert_eval_error evalErrorInInputValue \
-        "while evaluating resource input value executable:" boom-input-value
+        "while evaluating input 'executable' of resource evalErrorInInputValue.bad:" boom-input-value
     )
 
     h1 ERROR HANDLING: STATE POINTS TO COMPOSITE
