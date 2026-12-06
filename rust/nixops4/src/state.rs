@@ -102,10 +102,30 @@ impl StateHandle {
     pub async fn open(
         provider_info: &ResourceProviderInfo,
         resource: &ExtantResource,
+        resource_path: &ComponentPath,
     ) -> Result<Arc<StateHandle>> {
         let mut provider = provider::start_provider(provider_info).await?;
 
         let state = provider.state_read(resource.clone()).await?;
+        // A tracked state resource has state of its own saying it was
+        // created, so no state from its provider means the state is gone.
+        // An untracked one can be read before anything created it, so no
+        // state means the empty state.
+        let state = match state {
+            Some(state) => state,
+            None if provider_info.state.is_some() => {
+                // Not created again: the state of everything in it is
+                // what is gone, and a new, empty state would say those
+                // resources were never applied.
+                anyhow::bail!(
+                    "State resource {} was created, according to the state that tracks it, \
+                     but its provider reports that it does not exist. The state it contained may \
+                     have been lost.",
+                    resource_path
+                )
+            }
+            None => serde_json::from_value(nixops4_resource::state::empty_state())?,
+        };
         // Awkwardly construct a JSON object from the BTreeMap
         let state = serde_json::to_value(&state)
             .map_err(|e| anyhow::anyhow!("Failed to serialize state: {}", e))?;

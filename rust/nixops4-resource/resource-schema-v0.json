@@ -136,6 +136,8 @@
     },
     "StateResourceReadRequest": {
       "type": "object",
+      "title": "Read the state contained by the state resource",
+      "description": "Read all state that the state resource contains. See \"State Read\" in doc/manual/src/resource-provider/interface.md.",
       "properties": {
         "resource": {
           "$ref": "#/definitions/ExtantResource"
@@ -150,10 +152,10 @@
       "type": "object",
       "properties": {
         "state": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": true,
           "title": "State",
-          "description": "The state of all the managed resources. This method is only implemented by resources that function as a state storage."
+          "description": "The state of all the managed resources, or null when the state resource does not exist, such as a state file that is not there. This method is only implemented by resources that function as a state storage. See \"State Read\" in doc/manual/src/resource-provider/interface.md."
         }
       },
       "required": [

@@ -305,10 +305,23 @@ impl nixops4_resource::framework::ResourceProvider for LocalResourceProvider {
                     &request.resource.type_,
                 )?;
 
-                let file = OpenOptions::new()
-                    .read(true)
-                    .open(inputs.name.as_str())
-                    .with_context(|| format!("Could not open state file {}", inputs.name))?;
+                let file = match OpenOptions::new().read(true).open(inputs.name.as_str()) {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        if let Some(dir) = missing_parent(inputs.name.as_str()) {
+                            bail!(
+                                "Could not read state file {}, because the directory {} does not exist",
+                                inputs.name,
+                                dir.display()
+                            )
+                        }
+                        return Ok(v0::StateResourceReadResponse { state: None });
+                    }
+                    Err(e) => {
+                        return Err(e)
+                            .with_context(|| format!("Could not open state file {}", inputs.name))
+                    }
+                };
                 let locking = fd_lock::RwLock::new(file);
                 let read_guard = {
                     let mon = WaitMonitor::new("Waiting for state file read lock".to_owned());
@@ -322,7 +335,7 @@ impl nixops4_resource::framework::ResourceProvider for LocalResourceProvider {
                 state::apply_state_events(&mut state, stream)?;
                 drop(read_guard);
                 Ok(v0::StateResourceReadResponse {
-                    state: serde_json::from_value(state)?,
+                    state: Some(serde_json::from_value(state)?),
                 })
             }
             t => bail!(
@@ -1408,6 +1421,63 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&from).unwrap(), "the state\n");
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "in the way\n");
+    }
+
+    /// A read of the state file at `name`.
+    fn state_read(name: &str) -> v0::StateResourceReadRequest {
+        v0::StateResourceReadRequest {
+            resource: v0::ExtantResource {
+                type_: v0::ResourceType("state_file".to_string()),
+                input_properties: v0::InputProperties(serde_json::Map::from_iter([(
+                    "name".to_string(),
+                    serde_json::json!(name),
+                )])),
+                output_properties: None,
+                private_state: v0::PrivateState::NONE,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn state_read_of_a_missing_file_holds_no_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("absent.json").to_str().unwrap().to_string();
+
+        let response = LocalResourceProvider {}
+            .state_read(state_read(&name))
+            .await
+            .unwrap();
+
+        assert_eq!(response.state, None);
+        // The read must not create the file.
+        assert!(!std::fs::exists(&name).unwrap());
+    }
+
+    /// A state file whose parent directory does not exist should fail at
+    /// the read, rather than at a later create.
+    #[tokio::test]
+    async fn state_read_of_a_missing_file_fails_where_its_directory_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir
+            .path()
+            .join("nodir/s.json")
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        let err = LocalResourceProvider {}
+            .state_read(state_read(&name))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not read state file {}, because the directory {} does not exist",
+                name,
+                dir.path().join("nodir").display()
+            )
+        );
     }
 
     #[tokio::test]
