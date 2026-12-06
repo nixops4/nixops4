@@ -136,6 +136,12 @@ in
             description = ''
               The path to the JSON state file. This file will store the deployment state
               using a sequence of JSON Patch operations.
+
+              If this state file is untracked (no `state`), then you need to manage it by hand:
+              - the file is opened wherever `name` points, and created empty if it is not there,
+              - if you change `name`, the file at the old path stays behind, and if a file already exists at the new path, it is used as it is.
+
+              If this state file is tracked, by setting `state` to some other state resource, then its path behaves as a tracked `file`'s `name` does, and the state moves with it.
             '';
           };
         };
