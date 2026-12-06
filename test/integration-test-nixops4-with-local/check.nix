@@ -149,6 +149,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "Failed to resolve path 'nestedDeployment.nonExistentPath'" err.log
         grep "attribute.*nonExistentPath.*not found" err.log
       )
@@ -164,6 +165,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "Failed to resolve path 'statefulDeployment.state'" err.log
         grep -F "Expected composite at statefulDeployment.state, but found resource" err.log
       )
@@ -591,7 +593,8 @@ runCommand "itest-nixops4-with-local"
         }
       )
 
-      grep -F "Invalid state reference 'stateInNonexistentComposite.simpleResource.child' for resource stateInNonexistentComposite.badResource" state-bad-path-err.log || {
+      # One grep for both halves, so a line inserted between them fails it.
+      grep -F "Invalid state reference 'stateInNonexistentComposite.simpleResource.child' for resource stateInNonexistentComposite.badResource: Expected composite at stateInNonexistentComposite.simpleResource, but found resource" state-bad-path-err.log || {
         echo "ERROR: Expected the state reference error to name the resource"
         cat state-bad-path-err.log
         exit 1
@@ -617,6 +620,7 @@ runCommand "itest-nixops4-with-local"
           echo "ERROR: Expected apply to fail but it succeeded"
           exit 1
         }
+        set -e
         [[ ! -s circular.stdout ]]
         grep -A100 "^nixops4 error:" circular.stderr > circular-err.log
       )
@@ -675,6 +679,7 @@ runCommand "itest-nixops4-with-local"
           echo "ERROR: Expected apply to fail but it succeeded"
           exit 1
         }
+        set -e
         [[ ! -s structural-cycle.stdout ]]
       )
 
@@ -716,6 +721,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "Failed to dump state stored in nonExistent.path" state-dump-err.log
         grep "attribute.*nonExistent.*not found" state-dump-err.log
       )
@@ -746,6 +752,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         # Pin down the entire message so a refactor of the Err variant of
         # MembersListed/MemberLoaded surfaces here as well as at the type site.
         grep -Fx "nixops4 error: Cannot load 'structuralResourcesAttr.child.conditionalResource': blocked by structural dependency (depends on structuralResourcesAttr.selector.value)" state-dump-structural-err.log
@@ -762,6 +769,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "is a composite (deployment), not an individual resource" state-dump-composite-err.log
         grep -F "state-providing resource" state-dump-composite-err.log
       )
@@ -777,6 +785,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "could not be read as a state provider" state-dump-non-state-err.log
       )
 
@@ -789,6 +798,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "read-only mode" state-dump-dep-stateless-err.log
         grep -F "stateDumpDepStateless.upstream.stdout" state-dump-dep-stateless-err.log
       )
@@ -804,6 +814,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "read-only mode" state-dump-dep-stateful-err.log
         grep -F "stateDumpDepStateful.upstream.value" state-dump-dep-stateful-err.log
       )
