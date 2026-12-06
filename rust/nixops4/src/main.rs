@@ -15,7 +15,7 @@ use clap::{ColorChoice, CommandFactory as _, Parser, Subcommand};
 use clap_complete::engine::ArgValueCompleter;
 use clap_complete::env::CompleteEnv;
 use interrupt::{set_up_process_interrupt_handler, InterruptState};
-use nixops4_core::eval_api::{ComponentHandle, ComponentPath};
+use nixops4_core::eval_api::ComponentPath;
 use options::Options;
 
 fn main() {
@@ -182,48 +182,31 @@ async fn dump_state(
         interrupt_state,
         options,
         |_work_context, tasks| async move {
-            // Split path into parent composite + resource name
-            let (parent_path, name) = resource_path.parent().ok_or_else(|| {
+            let path = work::MemberPath::from_path(resource_path.clone()).ok_or_else(|| {
                 anyhow::anyhow!(
                     "An empty path refers to the root deployment, not a resource; \
                      specify a state-providing resource, e.g. 'myDeployment.state'"
                 )
             })?;
-
-            // Resolve parent composite
-            let parent_id = work::resolve_composite_path(&tasks, parent_path)
-                .await?
+            let resource_id = match work::resolve_resource(&tasks, &path)
                 .await
-                .context(format!("Failed to dump state stored in {}", resource_path))?;
-
-            // Load the member and verify it's a resource
-            let member = work::load_member(&tasks, parent_id, name.to_string(), None)
-                .await?
-                .await
-                .with_context(|| format!("Failed to dump state stored in {}", resource_path))?;
-            let resource_id = match member {
-                Ok(ComponentHandle::Resource(id)) => id,
-                Ok(ComponentHandle::Composite(_)) => {
-                    bail!(
-                        "'{}' is a composite (deployment), not an individual resource. \
-                         Specify a state-providing resource, e.g., '{}.state'.",
-                        resource_path,
-                        resource_path
-                    )
-                }
-                Err(dep) => {
-                    // TODO: resolve dependencies in read-only mode via state
-                    //       (https://github.com/nixops4/nixops4/issues/164)
-                    //
-                    // `parent_path` resolved above, so the dependency is on
-                    // what `resource_path` itself is.
-                    bail!(
-                        "Cannot load '{}': blocked by structural dependency (depends on {}.{})",
-                        resource_path,
-                        dep.depends_on.resource,
-                        dep.depends_on.name,
-                    )
-                }
+                .with_context(|| format!("Failed to dump state stored in {}", resource_path))?
+            {
+                Ok(id) => id,
+                Err(work::ResourceResolutionError::Composite) => bail!(
+                    "'{}' is a composite (deployment), not an individual resource. \
+                     Specify a state-providing resource, e.g., '{}.state'.",
+                    resource_path,
+                    resource_path
+                ),
+                // TODO: resolve dependencies in read-only mode via state
+                //       (https://github.com/nixops4/nixops4/issues/164)
+                Err(work::ResourceResolutionError::Dependency(dep)) => bail!(
+                    "Cannot load '{}': blocked by structural dependency (depends on {}.{})",
+                    resource_path,
+                    dep.depends_on.resource,
+                    dep.depends_on.name,
+                ),
             };
 
             let state_handle = work::run_state(
