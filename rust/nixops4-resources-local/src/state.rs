@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 use chrono::Utc;
 use serde_json::{de::IoRead, Deserializer, StreamDeserializer};
 use std::{
@@ -118,11 +118,15 @@ pub struct StateHandle {
 }
 impl StateHandle {
     pub fn open<P: AsRef<Path>>(name: P, create_new: bool) -> Result<StateHandle> {
+        let name = name.as_ref();
         let file = OpenOptions::new()
             .read(true)
             .append(true)
             .create_new(create_new)
-            .open(name)?;
+            .open(name)
+            // The error from the system says what went wrong and not which
+            // file it was about.
+            .with_context(|| format!("Could not open state file {}", name.display()))?;
         let file = Arc::new(file);
         let locking = fd_lock::RwLock::new(file.clone());
         let mut handle = StateHandle {

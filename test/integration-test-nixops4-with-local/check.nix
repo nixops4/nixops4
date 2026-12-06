@@ -1006,6 +1006,75 @@ runCommand "itest-nixops4-with-local"
       rm -f rename-tracked-state.json
     )
 
+    h1 "A TRACKED STATE FILE FOLLOWS ITS NAME"
+    (
+      set -x
+      # `innerState` is a state file that is tracked by `outerState`, so its
+      # record says which name it had, and the records it holds move with it.
+
+      echo '"tracked-inner-state.json"' > tracked-inner-name.nix
+      nixops4 apply -v trackedStateFile --show-trace
+      [[ -f tracked-inner-state.json ]]
+      nixops4 state dump trackedStateFile.innerState --show-trace > tracked-dump.json
+      jq -e '.deployments.trackedStateFile.resources | has("thing")' tracked-dump.json
+
+      echo '"tracked-inner-moved.json"' > tracked-inner-name.nix
+      nixops4 apply -v trackedStateFile --show-trace
+
+      [[ ! -e tracked-inner-state.json ]]
+      [[ -f tracked-inner-moved.json ]]
+      # The records went with the file, rather than a new, empty state file
+      # saying `thing` was never applied.
+      nixops4 state dump trackedStateFile.innerState --show-trace > tracked-dump.json
+      jq -e '.deployments.trackedStateFile.resources | has("thing")' tracked-dump.json
+
+      # A file at the new name that nobody declared is not this resource's to
+      # replace.
+      echo somebody else > tracked-inner-busy.json
+      echo '"tracked-inner-busy.json"' > tracked-inner-name.nix
+      (
+        set +e
+        nixops4 apply -v trackedStateFile --show-trace 2> tracked-busy.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+        set -e
+        grep -F "Could not move tracked-inner-moved.json to tracked-inner-busy.json, because tracked-inner-busy.json already exists" tracked-busy.log
+      )
+      [[ "somebody else" == "$(cat tracked-inner-busy.json)" ]]
+      [[ -f tracked-inner-moved.json ]]
+
+      echo '"tracked-inner-state.json"' > tracked-inner-name.nix
+      mv tracked-busy.log $out/logs/tracked-state-file-busy.stderr
+      rm -f tracked-inner-moved.json tracked-inner-busy.json tracked-outer-state.json tracked-dump.json
+    )
+
+    h1 "A TRACKED STATE FILE IS NOT CREATED OVER A FILE THAT IS THERE"
+    (
+      set -x
+      # The create is about to record the file as this resource's, so a file
+      # already at that path is somebody else's.
+
+      echo theirs > tracked-taken-state.json
+      (
+        set +e
+        nixops4 apply -v trackedStateFileTaken --show-trace 2> taken.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+        set -e
+        grep -F "Could not create tracked-taken-state.json, because it already exists" taken.log
+      )
+      [[ "theirs" == "$(cat tracked-taken-state.json)" ]]
+
+      mv taken.log $out/logs/tracked-state-file-taken.stderr
+      rm -f tracked-taken-state.json taken-outer-state.json
+    )
+
     h1 DESTROY
 
     # Setup for the cases below, which do not yet bring up the deployment

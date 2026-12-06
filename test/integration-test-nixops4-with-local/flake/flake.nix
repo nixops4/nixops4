@@ -143,6 +143,50 @@
                 };
               };
 
+            # A state file that is itself tracked, by another state file. It
+            # has a record of its own, so NixOps can tell a state that is
+            # gone from one that was never created, and the provider can
+            # move the file when the name changes.
+            members.trackedStateFile =
+              { members, ... }:
+              {
+                members.outerState = {
+                  type = providers.local.state_file;
+                  inputs.name = "tracked-outer-state.json";
+                };
+                members.innerState = {
+                  type = providers.local.state_file;
+                  state = members.outerState;
+                  inputs.name = import ./tracked-inner-name.nix;
+                };
+                members.thing = {
+                  type = providers.local.memo;
+                  state = members.innerState;
+                  inputs.initialize_with = "tracked";
+                };
+              };
+
+            # As above, with a path that something else holds, so that the
+            # create of a tracked state file refuses it.
+            members.trackedStateFileTaken =
+              { members, ... }:
+              {
+                members.outerState = {
+                  type = providers.local.state_file;
+                  inputs.name = "taken-outer-state.json";
+                };
+                members.innerState = {
+                  type = providers.local.state_file;
+                  state = members.outerState;
+                  inputs.name = "tracked-taken-state.json";
+                };
+                members.thing = {
+                  type = providers.local.memo;
+                  state = members.innerState;
+                  inputs.initialize_with = "taken";
+                };
+              };
+
             # As above, but the state provider depends on a stateful resource.
             members.stateDumpDepStateful =
               { members, ... }:

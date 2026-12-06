@@ -119,30 +119,42 @@ impl nixops4_resource::framework::ResourceProvider for LocalResourceProvider {
                     })
                 })
             }
-            "state_file" => do_create(request, |p: StateFileInProperties| {
-                // Validate the first entry
-                let r = OpenOptions::new()
-                    .read(true)
-                    .write(false)
-                    .create(false)
-                    .open(&p.name);
+            "state_file" => {
+                let is_stateful = request.is_stateful;
+                do_create(request, |p: StateFileInProperties| {
+                    // Validate the first entry
+                    let r = OpenOptions::new()
+                        .read(true)
+                        .write(false)
+                        .create(false)
+                        .open(&p.name);
 
-                match r {
-                    Ok(file) => {
-                        // Check the first event
-                        StateEventStream::open_from_reader(io::BufReader::new(file))?;
-                    }
-                    Err(e) => {
-                        // If the file doesn't exist, we can create it
-                        if e.kind() == io::ErrorKind::NotFound {
-                            StateHandle::open(&p.name, true)?;
-                        } else {
-                            bail!("Could not open state file: {}", e);
+                    match r {
+                        Ok(file) => {
+                            // A tracked state file is the one this resource made,
+                            // so a file that is there already is somebody else's.
+                            // An untracked one has no record to say that, and it
+                            // is opened again on every apply, so it takes what it
+                            // finds.
+                            if is_stateful {
+                                return Err(path_taken(&p.name));
+                            }
+                            // Check the first event
+                            StateEventStream::open_from_reader(io::BufReader::new(file))?;
+                        }
+                        Err(e) => {
+                            // If the file doesn't exist, we can create it
+                            if e.kind() == io::ErrorKind::NotFound {
+                                StateHandle::open(&p.name, true)?;
+                            } else {
+                                return Err(anyhow::Error::new(e)
+                                    .context(format!("Could not open state file {}", p.name)));
+                            }
                         }
                     }
-                }
-                Ok(StateFileOutProperties {})
-            }),
+                    Ok(StateFileOutProperties {})
+                })
+            }
             t => bail!(
                 "LocalResourceProvider::create: unknown resource type: {}",
                 t
@@ -212,9 +224,17 @@ impl nixops4_resource::framework::ResourceProvider for LocalResourceProvider {
                     run_exec(p)
                 }
             }),
-            "state_file" => {
-                bail!("Internal error: update called on stateless state_file resource");
-            }
+            "state_file" => do_update(&request, |p: StateFileInProperties| {
+                let previous = parse_input_properties::<StateFileInProperties>(
+                    &request.resource.input_properties,
+                    &request.resource.type_,
+                )?;
+                if previous.name != p.name {
+                    move_file(Path::new(&previous.name), Path::new(&p.name))
+                        .map_err(|e| move_error(&previous.name, &p.name, e))?;
+                }
+                Ok(StateFileOutProperties {})
+            }),
             "memo" => do_update(&request, |_p: MemoInProperties| {
                 let previous_output_properties = request.resource.output_properties.as_ref().ok_or_else(|| {
                         anyhow::anyhow!("The update operation on a memo resource requires that the output properties are set")
@@ -1167,6 +1187,180 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&from).unwrap(), "before");
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "someone else");
+    }
+
+    /// An update of a `state_file` resource whose recorded name is
+    /// `previous_name` and whose declaration now says `name`.
+    fn state_file_update(previous_name: &str, name: &str) -> v0::UpdateResourceRequest {
+        let property = |value: &str| {
+            v0::InputProperties(serde_json::Map::from_iter([(
+                "name".to_string(),
+                serde_json::json!(value),
+            )]))
+        };
+        v0::UpdateResourceRequest {
+            resource: v0::ExtantResource {
+                type_: v0::ResourceType("state_file".to_string()),
+                input_properties: property(previous_name),
+                output_properties: None,
+                private_state: v0::PrivateState::NONE,
+            },
+            input_properties: property(name),
+        }
+    }
+
+    #[tokio::test]
+    async fn state_file_create_refuses_a_path_that_is_taken_when_tracked() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("s.json").to_str().unwrap().to_string();
+        std::fs::write(&name, "someone else\n").unwrap();
+
+        let err = LocalResourceProvider {}
+            .create(v0::CreateResourceRequest {
+                type_: v0::ResourceType("state_file".to_string()),
+                input_properties: v0::InputProperties(serde_json::Map::from_iter([(
+                    "name".to_string(),
+                    serde_json::json!(name),
+                )])),
+                is_stateful: true,
+            })
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!("Could not create {}, because it already exists", name)
+        );
+        assert_eq!(std::fs::read_to_string(&name).unwrap(), "someone else\n");
+    }
+
+    /// A create that cannot make the file names the path, which the error
+    /// from the system does not.
+    #[tokio::test]
+    async fn state_file_create_names_the_path_it_could_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir
+            .path()
+            .join("nodir/s.json")
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        let err = LocalResourceProvider {}
+            .create(v0::CreateResourceRequest {
+                type_: v0::ResourceType("state_file".to_string()),
+                input_properties: v0::InputProperties(serde_json::Map::from_iter([(
+                    "name".to_string(),
+                    serde_json::json!(name),
+                )])),
+                is_stateful: false,
+            })
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!("Could not open state file {}", name)
+        );
+        assert_eq!(
+            err.root_cause().to_string(),
+            "No such file or directory (os error 2)"
+        );
+    }
+
+    #[tokio::test]
+    async fn state_file_update_reports_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.json").to_str().unwrap().to_string();
+        let to = dir.path().join("new.json").to_str().unwrap().to_string();
+
+        let err = LocalResourceProvider {}
+            .update(state_file_update(&from, &to))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!("Could not move {} to {}: {} does not exist", from, to, from)
+        );
+        assert!(!std::fs::exists(&to).unwrap());
+    }
+
+    #[tokio::test]
+    async fn state_file_update_says_the_file_may_be_at_the_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.json").to_str().unwrap().to_string();
+        let to = dir.path().join("new.json").to_str().unwrap().to_string();
+        // The state after a move that happened and a record that did not.
+        std::fs::write(&to, "the records\n").unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(state_file_update(&from, &to))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not move {} to {}: {} does not exist, while {} does",
+                from, to, from, to
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "the records\n");
+    }
+
+    #[tokio::test]
+    async fn state_file_update_moves_the_file_to_the_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.json").to_str().unwrap().to_string();
+        let to = dir.path().join("new.json").to_str().unwrap().to_string();
+        std::fs::write(&from, "the records\n").unwrap();
+
+        LocalResourceProvider {}
+            .update(state_file_update(&from, &to))
+            .await
+            .unwrap();
+
+        assert!(!std::fs::exists(&from).unwrap());
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "the records\n");
+    }
+
+    #[tokio::test]
+    async fn state_file_update_leaves_an_unchanged_name_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("state.json").to_str().unwrap().to_string();
+        std::fs::write(&name, "the records\n").unwrap();
+
+        LocalResourceProvider {}
+            .update(state_file_update(&name, &name))
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&name).unwrap(), "the records\n");
+    }
+
+    #[tokio::test]
+    async fn state_file_update_refuses_a_name_that_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("old.json").to_str().unwrap().to_string();
+        let to = dir.path().join("new.json").to_str().unwrap().to_string();
+        std::fs::write(&from, "the records\n").unwrap();
+        std::fs::write(&to, "someone else\n").unwrap();
+
+        let err = LocalResourceProvider {}
+            .update(state_file_update(&from, &to))
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "Could not move {} to {}, because {} already exists",
+                from, to, to
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "the records\n");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "someone else\n");
     }
 
     #[tokio::test]

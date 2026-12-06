@@ -386,6 +386,63 @@ runCommand "check-nixops4-resources-local"
 
     [[ -f "new-state.json" ]]
 
+    # Test "state_file" resource - update moves the file to the new name
+
+    nixops4-resource-runner create \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --input-str name "move-state.json" \
+      > state_create_to_move.json
+
+    nixops4-resource-runner update \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --inputs-json '{"name": "moved-state.json"}' \
+      --previous-inputs-json '{"name": "move-state.json"}' \
+      --previous-outputs-json '{}' \
+      > state_update_move.json
+    cat state_update_move.json
+
+    (set -x; jq -e '. == { "outputProperties": { }, "privateState": null }' state_update_move.json)
+    [[ ! -e "move-state.json" ]]
+    [[ -f "moved-state.json" ]]
+
+    # Test "state_file" resource - update onto a taken name is refused
+
+    echo "someone else" > taken-state.json
+    (
+      set +e
+      nixops4-resource-runner update \
+        --provider-exe nixops4-resources-local \
+        --type state_file \
+        --inputs-json '{"name": "taken-state.json"}' \
+        --previous-inputs-json '{"name": "moved-state.json"}' \
+        --previous-outputs-json '{}' \
+        > state_update_taken.json 2> state_update_taken_err.log
+      [[ $? == 1 ]]
+    )
+    cat state_update_taken_err.log
+    grep -F "Could not move moved-state.json to taken-state.json, because taken-state.json already exists" state_update_taken_err.log
+    [[ -f "moved-state.json" ]]
+    (set -x; grep -F "someone else" taken-state.json)
+
+    # Test "state_file" resource - update of a file that is not there
+
+    (
+      set +e
+      nixops4-resource-runner update \
+        --provider-exe nixops4-resources-local \
+        --type state_file \
+        --inputs-json '{"name": "gone-state-new.json"}' \
+        --previous-inputs-json '{"name": "gone-state.json"}' \
+        --previous-outputs-json '{}' \
+        > state_update_gone.json 2> state_update_gone_err.log
+      [[ $? == 1 ]]
+    )
+    cat state_update_gone_err.log
+    grep -F "Could not move gone-state.json to gone-state-new.json: gone-state.json does not exist" state_update_gone_err.log
+    [[ ! -e "gone-state-new.json" ]]
+
     # Test invalid state file handling
 
     echo "invalid json" > invalid-state.json
