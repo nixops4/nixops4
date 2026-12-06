@@ -458,20 +458,20 @@ runCommand "check-nixops4-resources-local"
     [[ ! -s state_invalid_out.json ]]
     grep -F "State file invalid" state_invalid_err.log
 
-    # Test reading a state file that does not exist
+    # Test reading a state file that does not exist: the answer is no state,
+    # and the read does not create the file.
 
-    (
-      set +e
-      nixops4-resource-runner state-read \
-        --provider-exe nixops4-resources-local \
-        --type state_file \
-        --inputs-json '{"name": "absent-state.json"}' \
-        --outputs-json '{}' \
-        > state_absent_out.json 2> state_absent_err.log
-      [[ $? == 1 ]]
-    )
-    [[ ! -s state_absent_out.json ]]
-    grep -F "Could not open state file absent-state.json" state_absent_err.log
+    nixops4-resource-runner state-read \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --inputs-json '{"name": "absent-state.json"}' \
+      --outputs-json '{}' \
+      > state_absent_out.json
+    # No state at all, which is not the same answer as an empty state. What
+    # that means for the deployment is for NixOps to say, which knows whether
+    # this state resource has a record of its own.
+    (set -x; jq -e '. == null' state_absent_out.json)
+    [[ ! -e "absent-state.json" ]]
 
     # Test "file" destroy - removes the file, and an absent file is success
 
@@ -582,6 +582,23 @@ runCommand "check-nixops4-resources-local"
     grep -F "Refusing to destroy state file malformed-state.json: cannot tell whether it still records resources" malformed_destroy_err.log
     grep -F "its state is not an object" malformed_destroy_err.log
     [[ -f malformed-state.json ]]
+
+    # Test reading a state file whose directory does not exist: the read
+    # reports it, rather than leaving it for the create.
+
+    (
+      set +e
+      nixops4-resource-runner state-read \
+        --provider-exe nixops4-resources-local \
+        --type state_file \
+        --inputs-json '{"name": "nodir/absent-state.json"}' \
+        --outputs-json '{}' \
+        > state_nodir_out.json 2> state_nodir_err.log
+      [[ $? == 1 ]]
+      set -e
+      [[ ! -s state_nodir_out.json ]]
+      grep -F "Could not read state file nodir/absent-state.json, because the directory nodir does not exist" state_nodir_err.log
+    )
 
     echo "All state persistence tests passed!"
 

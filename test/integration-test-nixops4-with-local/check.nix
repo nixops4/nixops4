@@ -1356,8 +1356,10 @@ runCommand "itest-nixops4-with-local"
       # state it wrote, so reading from that would be a guess, and this stops
       # instead.
 
-      # The file has to exist and be readable for the read to get as far as
-      # looking for the record, so use a separate deployment to write it first.
+      # The outer state file is untracked, so a read of it where the file is
+      # missing answers the empty state, which holds no record either. The
+      # separate deployment writes it, so that the record is the only thing
+      # the read is missing.
       nixops4 apply -v unappliedStateSetup --show-trace
       test -f unapplied-state-outer.json
 
@@ -1502,13 +1504,59 @@ runCommand "itest-nixops4-with-local"
         fi
         set -e
         grep -F "the current command uses the deployment in read-only mode, so output stateDumpDepStateful.upstream.value has to come from the state" state-dump-dep-stateful-err.log
-        # The state resource is not applied either, so the record cannot even
-        # be opened.
-        grep -F "Could not open state file upstream-state.json" state-dump-dep-stateful-err.log
+        # The state resource holds no state yet, so it holds no record of
+        # `upstream` either.
+        grep -F "Resource stateDumpDepStateful.upstream has no live record in stateDumpDepStateful.upstreamState to work from" state-dump-dep-stateful-err.log
         grep -F "stateDumpDepStateful.upstream.value" state-dump-dep-stateful-err.log
       )
 
       mv state-dump-dep-stateful-err.log $out/logs/state-dump-dep-stateful.stderr
+
+      h2 "State dump of a tracked state file whose file is gone"
+      # `innerState` is tracked by `outerState`, so it has a record saying it
+      # was created. NixOps reads that record, so it takes no state from the
+      # provider as a loss rather than as a state to create.
+      nixops4 apply -v trackedStateFile --show-trace
+      [[ -f tracked-outer-state.json ]]
+      [[ -f tracked-inner-state.json ]]
+      rm tracked-inner-state.json
+      (
+        set +e
+        nixops4 state dump trackedStateFile.innerState --show-trace > tracked-gone.json 2> tracked-gone-err.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code, got the state instead:" >&2
+          cat tracked-gone.json >&2
+          exit 1
+        fi
+        set -e
+        grep -F "'trackedStateFile.innerState' could not be read as a state provider" tracked-gone-err.log
+        grep -F "Tracked state resource trackedStateFile.innerState was created, and its provider holds no state for it now. Find out what became of it before NixOps goes on." tracked-gone-err.log
+      )
+
+      mv tracked-gone-err.log $out/logs/state-dump-tracked-state-file-gone.stderr
+
+      # The same loss stops an apply and a destroy, which print the message
+      # on its own: `state dump` is the one command that names the resource
+      # above it as well.
+      for command in "apply -v trackedStateFile" "resource destroy trackedStateFile.thing"; do
+        (
+          set +e
+          # shellcheck disable=SC2086
+          nixops4 $command --show-trace 2> tracked-gone-err.log
+          exit_code=$?
+          if [ "$exit_code" -eq 0 ]; then
+            echo "FAIL: expected nonzero exit code from $command" >&2
+            exit 1
+          fi
+          set -e
+          grep -F "Tracked state resource trackedStateFile.innerState was created, and its provider holds no state for it now." tracked-gone-err.log
+        )
+      done
+      [[ ! -e tracked-inner-state.json ]]
+
+      mv tracked-gone-err.log $out/logs/state-loss-destroy.stderr
+      rm -f tracked-gone.json tracked-outer-state.json
 
       h2 "State dump of a resource named by a recorded output"
       # Once `upstream` is applied, its output is in `upstreamState`, so the

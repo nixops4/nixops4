@@ -171,10 +171,12 @@ impl ResourceProviderClient {
         }
     }
 
+    /// The state the state resource holds, `None` where the provider answered
+    /// `null`, which is no state at all rather than an empty state.
     pub async fn state_read(
         &mut self,
         resource: v0::ExtantResource,
-    ) -> Result<serde_json::Map<String, Value>> {
+    ) -> Result<Option<serde_json::Map<String, Value>>> {
         let req = v0::StateResourceReadRequest { resource };
 
         // Write the request

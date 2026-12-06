@@ -127,7 +127,9 @@ Resources that provide state storage implement additional operations:
 **State Read**: Retrieves the complete state managed by a state resource. The request includes:
 - `resource`: The state resource (type, input properties, output properties, and private state)
 
-The response contains the full state as a JSON object representing all managed resources.
+The response must contain the full state as a JSON object representing all managed resources, or `null` when the state is completely missing, such as a state file that does not exist.
+Some commands do not apply the deployment, but need to read the state anyway, and this `null` behavior lets the command distinguish between empty state, a missing state resource, and any other error.
+Failing is appropriate when the inputs show that the state cannot be created, such as a parent directory that does not exist, which is a different answer from "not there yet".
 
 **State Event**: Records a change event to the state. The request includes:
 - `resource`: The state resource

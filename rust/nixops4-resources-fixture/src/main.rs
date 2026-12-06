@@ -238,8 +238,10 @@ impl ResourceProvider for FixtureResourceProvider {
                 )?;
                 let state = read_state_document(p.name.as_str())?;
                 Ok(v0::StateResourceReadResponse {
-                    state: serde_json::from_value(state)
-                        .context("state document is not a JSON object")?,
+                    state: Some(
+                        serde_json::from_value(state)
+                            .context("state document is not a JSON object")?,
+                    ),
                 })
             }
             t => bail!("fixture provider: state_read on resource type {}", t),

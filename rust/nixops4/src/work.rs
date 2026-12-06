@@ -1413,7 +1413,7 @@ impl WorkContext {
             }
         };
 
-        let handle = crate::state::StateHandle::open(&provider_info, &resource).await?;
+        let handle = crate::state::StateHandle::open(&provider_info, &resource, &path).await?;
 
         // Register cleanup task for this state handle
         {
