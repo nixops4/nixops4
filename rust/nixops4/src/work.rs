@@ -1726,24 +1726,97 @@ pub(crate) async fn tracking(
     })
 }
 
-/// Resolve a component path to its eval resource ID.
+/// A path with a parent, so it names a member of the composite at that parent.
+#[derive(Clone, Debug)]
+pub(crate) struct MemberPath(ComponentPath);
+
+impl MemberPath {
+    /// `None` when `path` is the root, `Some(path)` otherwise.
+    pub(crate) fn from_path(path: ComponentPath) -> Option<Self> {
+        path.parent().is_some().then_some(Self(path))
+    }
+
+    /// The composite that holds the member, and its name in it.
+    fn split(&self) -> (ComponentPath, &str) {
+        self.0.parent().expect("a MemberPath has a parent")
+    }
+
+    /// The path itself. A `MemberPath` is a `ComponentPath`.
+    pub(crate) fn as_path(&self) -> &ComponentPath {
+        &self.0
+    }
+}
+
+/// Why resolving a path to a resource failed.
+///
+/// How these should be handled is context dependent, so the lack of a `Display` impl is intentional.
+pub(crate) enum ResourceResolutionError {
+    /// The path names a composite.
+    Composite,
+    /// Not enough info (yet?). Something in the evaluation needs output information, blocking resource resolution.
+    /// E.g. the set of members in a parent is based on some other resource's outputs.
+    Dependency(StructuralDependency),
+}
+
+impl ResourceResolutionError {
+    /// The message for a caller that has nothing more specific to say.
+    pub(crate) fn into_error(self, path: &ComponentPath) -> anyhow::Error {
+        match self {
+            ResourceResolutionError::Composite => {
+                anyhow::anyhow!("Expected resource at {}, but found composite", path)
+            }
+            ResourceResolutionError::Dependency(dep) => {
+                let (_, name) = path.parent().expect("not the root");
+                anyhow::anyhow!(
+                    "Structural dependency while loading member '{}' (depends on {}.{})",
+                    name,
+                    dep.depends_on.resource,
+                    dep.depends_on.name,
+                )
+            }
+        }
+    }
+}
+
+/// Resolve the resource that a member path names.
+pub(crate) async fn resolve_resource(
+    dispatch: &impl Dispatch,
+    path: &MemberPath,
+) -> Result<std::result::Result<Id<ResourceType>, ResourceResolutionError>> {
+    let (parent_path, name) = path.split();
+    let parent_id = resolve_composite_path(dispatch, parent_path).await?.await?;
+    let loaded = load_member(dispatch, parent_id, name.to_string(), READ_ONLY).await?;
+    Ok(into_resource(loaded.await?))
+}
+
+/// Check the type of a ComponentHandle
+fn into_resource(
+    loaded: std::result::Result<ComponentHandle, StructuralDependency>,
+) -> std::result::Result<Id<ResourceType>, ResourceResolutionError> {
+    match loaded {
+        Ok(ComponentHandle::Resource(id)) => Ok(id),
+        Ok(ComponentHandle::Composite(_)) => Err(ResourceResolutionError::Composite),
+        Err(dep) => Err(ResourceResolutionError::Dependency(dep)),
+    }
+}
+
+/// Resolve a resource path. If successful and it looks like a resource,
+/// return the typed `Id<ResourceType>` for it.
 pub(crate) async fn resolve_resource_path(
     dispatch: &impl Dispatch,
     resource_path: &ComponentPath,
 ) -> Result<Id<ResourceType>> {
-    let (parent_path, name) = resource_path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("Cannot get resource ID for root path"))?;
-
+    let resource_path = MemberPath::from_path(resource_path.clone())
+        .context("Cannot get resource ID for root path")?;
+    let (parent_path, name) = resource_path.split();
     let parent_id = resolve_composite_path(dispatch, parent_path).await?.await?;
-
-    match load_member_resolved(dispatch, parent_id, name, READ_ONLY).await? {
-        ComponentHandle::Resource(id) => Ok(id),
-        ComponentHandle::Composite(_) => bail!(
-            "Expected resource at {}, but found composite",
-            resource_path
-        ),
-    }
+    // Resolving the parent loads a member for each ancestor, and puts its
+    // own context on those, so this context covers this load alone.
+    let loaded = load_member(dispatch, parent_id, name.to_string(), READ_ONLY)
+        .await?
+        .await
+        .with_context(|| format!("Error while loading member '{}'", name))?;
+    into_resource(loaded).map_err(|e| e.into_error(resource_path.as_path()))
 }
 
 /// Ask the evaluator to resolve a component path to a composite ID.
