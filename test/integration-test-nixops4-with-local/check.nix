@@ -618,6 +618,37 @@ runCommand "itest-nixops4-with-local"
       mv state-bad-path-err.log $out/logs/state-in-nonexistent-composite.stderr
     )
 
+    h1 ERROR HANDLING: STATE REFERENCES NON-STATE-PROVIDING RESOURCE
+    (
+      set -x
+      echo "=== Testing error when the state reference names a resource that does not store nixops state ==="
+
+      (
+        set +e
+        nixops4 apply -v stateIsNotAStateResource 3>&1 1>&2 2>&3 | tee state-not-store-err.log
+        exit_code=$?
+        [[ $exit_code != 0 ]] || {
+          echo "ERROR: Expected apply to fail but it succeeded"
+          exit 1
+        }
+      )
+
+      grep -F "Resource stateIsNotAStateResource.plainFile is of type 'file', which does not store state. Use a resource of a type documented with \"Stores State: Yes\", which a resource type declares by setting \`providesState = true\`." state-not-store-err.log || {
+        echo "ERROR: Expected the error to name the resource and its type"
+        cat state-not-store-err.log
+        exit 1
+      }
+
+      grep -F "Could not use 'stateIsNotAStateResource.plainFile' as the state of resource stateIsNotAStateResource.badResource" state-not-store-err.log || {
+        echo "ERROR: Expected the error to name the resource that references it"
+        cat state-not-store-err.log
+        exit 1
+      }
+
+      # Clean up
+      mv state-not-store-err.log $out/logs/state-is-not-a-state-resource.stderr
+    )
+
     h1 ERROR HANDLING: CIRCULAR DEPENDENCY
     (
       set -x

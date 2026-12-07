@@ -116,6 +116,7 @@ in
         See also: [State](../../state/index.md), [State File Schema](../../schema/state-v0.md)
       '';
       requireState = false;
+      providesState = true;
       inputs = {
         options = {
           name = mkOption {

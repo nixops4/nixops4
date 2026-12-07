@@ -34,7 +34,7 @@ let
   # For each resource type, evaluate its inputs and outputs modules
   evaluateResourceType = name: resourceType: {
     inherit name;
-    inherit (resourceType) description requireState;
+    inherit (resourceType) description requireState providesState;
 
     inputs = nixosOptionsDoc {
       options =
@@ -97,6 +97,10 @@ let
 
       inputsContent = if hasInputs then toCustomMarkdown rt.inputs else null;
       outputsContent = if hasOutputs then toCustomMarkdown rt.outputs else null;
+      stateFacts =
+        "**State Required:** ${if rt.requireState then "Yes" else "No"}"
+        # Omit instead of saying No for virtually every type.
+        + lib.optionalString rt.providesState "\n\n**Stores State:** Yes";
     in
     {
       name = "${name}.md";
@@ -106,7 +110,7 @@ let
 
         ${rt.description}
 
-        **State Required:** ${if rt.requireState then "Yes" else "No"}
+        ${stateFacts}
 
         ## Inputs
 

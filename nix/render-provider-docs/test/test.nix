@@ -55,6 +55,7 @@ let
       stateful = {
         description = "A test resource that requires state persistence";
         requireState = true;
+        providesState = true;
         inputs = {
           options = {
             value = lib.mkOption {

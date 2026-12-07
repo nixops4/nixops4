@@ -511,6 +511,25 @@
               };
             };
 
+            # Test case: state reference names a resource whose type does not
+            # store state.
+            members.stateIsNotAStateResource = {
+              members.plainFile = {
+                type = providers.local.file;
+                inputs.name = "not-a-state-store.txt";
+                inputs.contents = "plain";
+              };
+
+              members.badResource = {
+                type = providers.local.memo;
+                state = [
+                  "stateIsNotAStateResource"
+                  "plainFile"
+                ]; # ERROR: a file does not store state!
+                inputs.initialize_with = "will-fail";
+              };
+            };
+
             # Test case: editing the declaration of an untracked resource
             # The previous name went unrecorded, so the apply cannot
             # carry it over and leaves the old file behind.

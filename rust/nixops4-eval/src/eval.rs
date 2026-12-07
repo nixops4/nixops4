@@ -545,11 +545,14 @@ fn parse_resource(
         }
         _ => bail!("expected state to be a list of strings or null"),
     };
+    let provides_state_value = eval_state.require_attrs_select(&resource, "providesState")?;
+    let provides_state = eval_state.require_bool(&provides_state_value)?;
     Ok(ResourceProviderInfo {
         id: req.to_owned(),
         provider: provider_json,
         resource_type: resource_type_str,
         state: resource_state_opt,
+        provides_state,
     })
 }
 
@@ -1190,6 +1193,7 @@ mod tests {
                 provider = { example = "config"; };
                 type = "example";
                 state = ["stateful"];
+                providesState = false;
             }"#,
                 "<test-resource-with-state>",
             )
@@ -1208,6 +1212,7 @@ mod tests {
 
         assert_eq!(result.id, req_id);
         assert_eq!(result.resource_type, "example");
+        assert!(!result.provides_state);
         assert_eq!(
             result.state,
             Some(nixops4_core::eval_api::ComponentPath(vec![
@@ -1226,6 +1231,7 @@ mod tests {
                 provider = { another = "value"; };
                 type = "another-type";
                 state = null;
+                providesState = true;
             }"#,
                 "<test-resource-without-state>",
             )
@@ -1242,6 +1248,7 @@ mod tests {
         assert_eq!(result2.id, req_id);
         assert_eq!(result2.resource_type, "another-type");
         assert_eq!(result2.state, None);
+        assert!(result2.provides_state);
         assert_eq!(
             result2.provider.get("another").unwrap().as_str().unwrap(),
             "value"

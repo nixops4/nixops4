@@ -141,6 +141,18 @@ in
       '';
     };
 
+    providesState = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Whether resources of this type can store the state of other resources,
+        by implementing the state provider operations of the resource protocol.
+
+        Resources that are used in the `state` option are required to have
+        `providesState = true;`.
+      '';
+    };
+
     type = mkOption {
       type = types.str;
       description = ''
