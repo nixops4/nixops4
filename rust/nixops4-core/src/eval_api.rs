@@ -284,6 +284,8 @@ pub struct ResourceProviderInfo {
     pub resource_type: String,
     /// Path to state handler component, if this resource is stateful
     pub state: Option<ComponentPath>,
+    /// Whether this resource stores the state of other resources.
+    pub provides_state: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -435,6 +437,7 @@ mod tests {
             provider: serde_json::json!({"executable": "/bin/test", "type": "stdio"}),
             resource_type: "file".to_string(),
             state: None,
+            provides_state: false,
         };
 
         // Test serialization/deserialization
@@ -453,6 +456,7 @@ mod tests {
             provider: serde_json::json!({"executable": "/bin/memo", "type": "stdio"}),
             resource_type: "memo".to_string(),
             state: Some(ComponentPath(vec!["myStateHandler".to_string()])),
+            provides_state: false,
         };
 
         // Test serialization/deserialization
@@ -473,7 +477,8 @@ mod tests {
         let json_without_state = r#"{
             "id": {"id": 3},
             "provider": {"executable": "/bin/test", "type": "stdio"},
-            "resource_type": "file"
+            "resource_type": "file",
+            "provides_state": false
         }"#;
 
         let info: ResourceProviderInfo = serde_json::from_str(json_without_state).unwrap();
@@ -485,7 +490,8 @@ mod tests {
             "id": {"id": 4},
             "provider": {"executable": "/bin/memo", "type": "stdio"},
             "resource_type": "memo",
-            "state": ["myState"]
+            "state": ["myState"],
+            "provides_state": false
         }"#;
 
         let info: ResourceProviderInfo = serde_json::from_str(json_with_state).unwrap();

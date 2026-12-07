@@ -37,6 +37,7 @@ in
         `nixops4-resources-local`'s `state_file` writes.
       '';
       requireState = true;
+      providesState = true;
       inputs = {
         options = {
           name = mkOption {

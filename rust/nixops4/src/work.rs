@@ -1356,33 +1356,24 @@ impl WorkContext {
         path: ComponentPath,
         cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
-        let (resource, provider_info) = match cap {
+        // Check that it's a valid state resource before applying it potentially fruitlessly
+        let provider_info =
+            get_resource_provider_info_for_state_resource(&context, id, &path, cap).await?;
+
+        let resource = match cap {
             Some(cap) => {
-                // Mutating path: apply the resource first
-                let resource = apply_resource(&context, id, path.clone(), cap)
+                apply_resource(&context, id, path.clone(), cap)
                     .await
                     .with_context(|| format!("Failed to apply resource {}", path))?
-                    .await?;
-
-                let provider_info =
-                    get_resource_provider_info(&context, id, path.clone(), Some(cap))
-                        .await
-                        .with_context(|| {
-                            format!("Failed to get provider info for resource {}", path)
-                        })?
-                        .await?;
-
-                (resource, provider_info)
+                    .await?
             }
             None => {
                 // Read-only path: resolve inputs without applying
-                let (provider_info, inputs_thunk) = self
+                let (_, inputs_thunk) = self
                     .resolve_resource_inputs(&context, id, &path, READ_ONLY)
                     .await?;
                 let inputs = clone_result(inputs_thunk.force().await)?;
-                let resource = declared_resource(provider_info.resource_type.clone(), inputs);
-
-                (resource, provider_info)
+                declared_resource(provider_info.resource_type.clone(), inputs)
             }
         };
 
@@ -1716,6 +1707,28 @@ pub(crate) async fn load_member(
         },
     )
     .await
+}
+
+/// The provider info of a resource that is to store state, or an error where
+/// its type does not store state.
+async fn get_resource_provider_info_for_state_resource(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: &ComponentPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<ResourceProviderInfo> {
+    let provider_info = get_resource_provider_info(dispatch, id, path.clone(), mutation_cap)
+        .await
+        .with_context(|| format!("Failed to get provider info for resource {}", path))?
+        .await?;
+    if !provider_info.provides_state {
+        anyhow::bail!(
+            "Resource {} is referenced in a `state` option, but resources of type '{}' do not store state. Reference a resource whose type sets `providesState = true` instead.",
+            path,
+            provider_info.resource_type
+        );
+    }
+    Ok(provider_info)
 }
 
 /// Ask the evaluator for a resource's provider info.

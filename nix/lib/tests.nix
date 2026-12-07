@@ -193,6 +193,7 @@ in
                 outputsSkeleton = {
                   aResult = { };
                 };
+                providesState = false;
                 state = null;
               };
             };
@@ -209,6 +210,7 @@ in
                 };
                 type = "bee";
                 outputsSkeleton = { };
+                providesState = false;
                 state = null;
               };
             };
@@ -229,6 +231,7 @@ in
                 outputsSkeleton = {
                   stdout = { };
                 };
+                providesState = false;
                 state = null;
               };
             };
