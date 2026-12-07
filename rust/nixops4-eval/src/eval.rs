@@ -475,6 +475,14 @@ fn evaluate_root_component(
         let v = es.eval_from_string(eval_expr, "<nixops4 internals>")?;
         es.call_multi(&v, &[load_member_output, root_function, extra_args])
     }?;
+    if es
+        .require_attrs_select_opt(&fixpoint, "resource")?
+        .is_some()
+    {
+        bail!(
+            "The deployment root appears to be a resource, but the root is responsible for holding the members of the deployment, so it can not also be a resource itself. Declare the resource as a member, such as `members.myResource`."
+        );
+    }
     Ok(fixpoint)
 }
 
@@ -746,6 +754,80 @@ mod tests {
                         assert!(
                             msg.contains("nixops4"),
                             "expected error about missing nixops4 attribute, got: {}",
+                            msg
+                        );
+                    }
+                    _ => panic!("expected EvalResponse::Error, got: {:?}", r[0]),
+                }
+            };
+            drop(guard);
+        }
+    }
+
+    #[test]
+    fn test_eval_driver_flake_root_resource() {
+        let flake_nix = r#"
+            {
+                outputs = { ... }: {
+                    nixops4 = {
+                        _type = "nixops4Component";
+                        rootFunction = { ... }: {
+                            resource = {
+                                type = "file";
+                                inputs = {};
+                                outputsSkeleton = {};
+                                provider = {};
+                                state = null;
+                            };
+                        };
+                    };
+                };
+            }
+        "#;
+
+        let tmpdir = TempDir::with_suffix("-test-nixops4-eval").unwrap();
+        let flake_path = tmpdir.path().join("flake.nix");
+        std::fs::write(&flake_path, flake_nix).unwrap();
+
+        {
+            let guard = gc_register_my_thread().unwrap();
+            let (eval_state, fetch_settings, flake_settings) = new_eval_state().unwrap();
+            let responses: Arc<Mutex<Vec<EvalResponse>>> = Default::default();
+            let respond = TestRespond {
+                responses: responses.clone(),
+            };
+            let mut driver =
+                EvaluationDriver::new(eval_state, fetch_settings, flake_settings, respond);
+
+            let ids = Ids::new();
+            let flake_id = ids.next();
+            let root_id = ids.next();
+            block_on(
+                driver.perform_request(&EvalRequest::LoadFlake(AssignRequest {
+                    assign_to: flake_id,
+                    payload: FlakeRequest {
+                        abspath: tmpdir.path().to_str().unwrap().to_string(),
+                        input_overrides: Vec::new(),
+                    },
+                })),
+            )
+            .unwrap();
+            block_on(
+                driver.perform_request(&EvalRequest::LoadRoot(AssignRequest {
+                    assign_to: root_id,
+                    payload: RootRequest { flake: flake_id },
+                })),
+            )
+            .unwrap();
+            {
+                let r = responses.lock().unwrap();
+                assert_eq!(r.len(), 1);
+                match &r[0] {
+                    EvalResponse::Error(id, msg) => {
+                        assert_eq!(id, &root_id.any());
+                        assert!(
+                            msg.contains("The deployment root appears to be a resource, but the root is responsible for holding the members of the deployment, so it can not also be a resource itself. Declare the resource as a member, such as `members.myResource`."),
+                            "expected the root resource error, got: {}",
                             msg
                         );
                     }
