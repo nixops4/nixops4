@@ -188,7 +188,7 @@ async fn dump_state(
             // Split path into parent composite + resource name
             let (parent_path, name) = resource_path.parent().ok_or_else(|| {
                 anyhow::anyhow!(
-                    "empty path refers to the root deployment, not a resource; \
+                    "An empty path refers to the root deployment, not a resource; \
                      specify a state-providing resource, e.g. 'myDeployment.state'"
                 )
             })?;

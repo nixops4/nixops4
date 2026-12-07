@@ -687,6 +687,19 @@ runCommand "itest-nixops4-with-local"
         grep "attribute.*nonExistent.*not found" state-dump-err.log
       )
 
+      h2 "Error: the root is not a resource"
+      (
+        set +e
+        nixops4 state dump "" --show-trace 2> state-dump-root-err.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "An empty path refers to the root deployment, not a resource; specify a state-providing resource, e.g. 'myDeployment.state'" state-dump-root-err.log
+      mv state-dump-root-err.log $out/logs/state-dump-root.stderr
+
       h2 "CLI help accuracy: argument mentions state-providing resource"
       nixops4 state dump --help > state-dump-help.txt
       grep -F "state-providing resource" state-dump-help.txt
