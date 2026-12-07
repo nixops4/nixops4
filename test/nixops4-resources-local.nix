@@ -224,8 +224,8 @@ runCommand "check-nixops4-resources-local"
           "path": "/resources/myfile",
           "value": {
             "type": "file",
-            "inputProperties": {"name": "test.txt", "contents": "hello"},
-            "outputProperties": {"inode": 123}
+            "input_properties": {"name": "test.txt", "contents": "hello"},
+            "output_properties": {"inode": 123}
           }
         }
       ]'
@@ -241,9 +241,9 @@ runCommand "check-nixops4-resources-local"
     cat state_read_after_add.json
 
     (set -x; jq -e '.resources.myfile.type == "file"' state_read_after_add.json)
-    (set -x; jq -e '.resources.myfile.inputProperties.name == "test.txt"' state_read_after_add.json)
-    (set -x; jq -e '.resources.myfile.inputProperties.contents == "hello"' state_read_after_add.json)
-    (set -x; jq -e '.resources.myfile.outputProperties == {"inode": 123}' state_read_after_add.json)
+    (set -x; jq -e '.resources.myfile.input_properties.name == "test.txt"' state_read_after_add.json)
+    (set -x; jq -e '.resources.myfile.input_properties.contents == "hello"' state_read_after_add.json)
+    (set -x; jq -e '.resources.myfile.output_properties == {"inode": 123}' state_read_after_add.json)
 
     # Test state_event - modify the resource
 
@@ -257,7 +257,7 @@ runCommand "check-nixops4-resources-local"
       --patch-json '[
         {
           "op": "replace",
-          "path": "/resources/myfile/inputProperties/contents",
+          "path": "/resources/myfile/input_properties/contents",
           "value": "modified content"
         }
       ]'
@@ -272,8 +272,8 @@ runCommand "check-nixops4-resources-local"
       > state_read_after_modify.json
     cat state_read_after_modify.json
 
-    (set -x; jq -e '.resources.myfile.inputProperties.contents == "modified content"' state_read_after_modify.json)
-    (set -x; jq -e '.resources.myfile.outputProperties == {"inode": 123}' state_read_after_add.json)
+    (set -x; jq -e '.resources.myfile.input_properties.contents == "modified content"' state_read_after_modify.json)
+    (set -x; jq -e '.resources.myfile.output_properties == {"inode": 123}' state_read_after_add.json)
 
     # Test state_event - remove the resource
 
