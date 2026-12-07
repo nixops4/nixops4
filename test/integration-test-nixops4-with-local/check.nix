@@ -574,7 +574,7 @@ runCommand "itest-nixops4-with-local"
         }
       )
 
-      grep -F "Error while loading member 'nonExistentMember'" state-nonexistent-err.log || {
+      grep -F "Error while loading member 'statePointsToNonexistent.nonExistentMember'" state-nonexistent-err.log || {
         echo "ERROR: Expected the error to name the member that could not be loaded"
         cat state-nonexistent-err.log
         exit 1
