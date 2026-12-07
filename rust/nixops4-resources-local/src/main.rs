@@ -220,7 +220,6 @@ impl nixops4_resource::framework::ResourceProvider for LocalResourceProvider {
                 let mut handle = StateHandle::open(inputs.name.as_str(), false)?;
 
                 handle.append(&[&StateEvent {
-                    index: 0,
                     meta: StateEventMeta {
                         time: Utc::now().to_rfc3339(),
                         other_fields: serde_json::json!({
