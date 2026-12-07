@@ -127,6 +127,18 @@ pub struct StructuralDependency {
     pub depends_on: NamedProperty,
 }
 
+impl StructuralDependency {
+    /// The message for a member whose load it blocked.
+    pub(crate) fn into_error(self, path: &ComponentPath) -> anyhow::Error {
+        anyhow::anyhow!(
+            "Structural dependency while loading member '{}' (depends on {}.{})",
+            path,
+            self.depends_on.resource,
+            self.depends_on.name,
+        )
+    }
+}
+
 impl Display for PreviewItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1842,19 +1854,14 @@ pub(crate) async fn load_member_resolved(
     path: MemberPath,
     mutation_cap: Option<MutationCapability>,
 ) -> Result<ComponentHandle> {
-    let name = path.name().to_string();
+    let member_path = path.as_path().clone();
     match load_member(dispatch, composite_id, path, mutation_cap)
         .await?
         .await
-        .with_context(|| format!("Error while loading member '{}'", name))?
+        .with_context(|| format!("Error while loading member '{}'", member_path))?
     {
         Ok(handle) => Ok(handle),
-        Err(dep) => bail!(
-            "Structural dependency while loading member '{}' (depends on {}.{})",
-            name,
-            dep.depends_on.resource,
-            dep.depends_on.name,
-        ),
+        Err(dep) => Err(dep.into_error(&member_path)),
     }
 }
 
@@ -1973,15 +1980,7 @@ impl ResourceResolutionError {
             ResourceResolutionError::Composite => {
                 anyhow::anyhow!("Expected resource at {}, but found composite", path)
             }
-            ResourceResolutionError::Dependency(dep) => {
-                let (_, name) = path.parent().expect("not the root");
-                anyhow::anyhow!(
-                    "Structural dependency while loading member '{}' (depends on {}.{})",
-                    name,
-                    dep.depends_on.resource,
-                    dep.depends_on.name,
-                )
-            }
+            ResourceResolutionError::Dependency(dep) => dep.into_error(path),
         }
     }
 }
@@ -2016,14 +2015,14 @@ pub(crate) async fn resolve_resource_path(
 ) -> Result<Id<ResourceType>> {
     let resource_path = MemberPath::from_path(resource_path.clone())
         .context("Cannot get resource ID for root path")?;
-    let (parent_path, name) = resource_path.split();
+    let (parent_path, _) = resource_path.split();
     let parent_id = resolve_composite_path(dispatch, parent_path).await?.await?;
     // Resolving the parent loads a member for each ancestor, and puts its
     // own context on those, so this context covers this load alone.
     let loaded = load_member(dispatch, parent_id, resource_path.clone(), READ_ONLY)
         .await?
         .await
-        .with_context(|| format!("Error while loading member '{}'", name))?;
+        .with_context(|| format!("Error while loading member '{}'", resource_path.as_path()))?;
     into_resource(loaded).map_err(|e| e.into_error(resource_path.as_path()))
 }
 
