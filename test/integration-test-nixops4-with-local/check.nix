@@ -893,7 +893,8 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
         set -e
-        grep -F "read-only mode" state-dump-dep-stateless-err.log
+        grep -F "the current command uses the deployment in read-only mode, so output stateDumpDepStateless.upstream.stdout has to come from the state" state-dump-dep-stateless-err.log
+        grep -F "Resource stateDumpDepStateless.upstream declares no state, so its outputs are not recorded" state-dump-dep-stateless-err.log
         grep -F "stateDumpDepStateless.upstream.stdout" state-dump-dep-stateless-err.log
       )
 
@@ -909,11 +910,26 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
         set -e
-        grep -F "read-only mode" state-dump-dep-stateful-err.log
+        grep -F "the current command uses the deployment in read-only mode, so output stateDumpDepStateful.upstream.value has to come from the state" state-dump-dep-stateful-err.log
+        # The state resource is not applied either, so the record cannot even
+        # be opened.
+        grep -F "Could not open state file upstream-state.json" state-dump-dep-stateful-err.log
         grep -F "stateDumpDepStateful.upstream.value" state-dump-dep-stateful-err.log
       )
 
       mv state-dump-dep-stateful-err.log $out/logs/state-dump-dep-stateful.stderr
+
+      h2 "State dump of a resource named by a recorded output"
+      # Once `upstream` is applied, its output is in `upstreamState`, so the
+      # dump reads it from there rather than refusing to apply anything.
+      nixops4 apply -v stateDumpDepStateful --show-trace
+      nixops4 state dump stateDumpDepStateful.state --show-trace > state-dump-dep-stateful.json
+      # The file the recorded output names is this deployment's own state,
+      # which records `leaf`. `upstream-state.json`, the other state file
+      # here, records `upstream`, so this record is what tells them apart.
+      jq -e '.deployments.stateDumpDepStateful.resources.leaf.input_properties.initialize_with == "leaf-of-stateful"' state-dump-dep-stateful.json
+      jq -e '.deployments.stateDumpDepStateful.resources | has("upstream") | not' state-dump-dep-stateful.json
+      rm -f state-dump-dep-stateful.json state-name-from-stateful.json upstream-state.json
 
       # Clean up
       mv state-dump-err.log $out/logs/state-dump-nonexistent.stderr

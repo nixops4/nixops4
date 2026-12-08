@@ -56,6 +56,16 @@ This relies on two assumptions:
 2. **No significant side effects**: the update operation does not perform essential work beyond bringing the resource to its desired state.
    Concerns such as lease renewal are outside the scope of resource providers and should be handled by services or scheduled tasks instead.
 
+### Read-only resolution
+
+Some commands' purpose is not to make changes, but they do evaluate part of your deployment, which may need values from resources.
+
+Such a command never applies a resource to get those values.
+It takes them from the state, so the resource that produced them has to be tracked and applied beforehand.
+An untracked resource records no outputs, so there the command stops.<!-- TODO: mitigate with Read operation -->
+
+Where such a value decides which members a composite has, the path cannot be resolved at all<!-- planned -->.
+
 ## Resource Dependencies
 
 Resources can depend on each other in two different ways:

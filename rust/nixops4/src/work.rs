@@ -59,6 +59,7 @@ pub(crate) enum Tracking {
     Untracked,
     /// It declares a state resource, but the state has no live record of it.
     Unrecorded {
+        state_path: ComponentPath,
         handle: Arc<crate::state::StateHandle>,
     },
     /// It declares a state resource, and this is what that recorded.
@@ -76,6 +77,42 @@ pub enum PreviewItem {
     Resource(ComponentPath),
     /// A structural dependency that must be resolved before the full structure is known.
     StructuralDependency(StructuralDependency),
+}
+
+/// Why a resource's output could not be read without applying it.
+#[derive(Clone, Debug)]
+pub(crate) enum NotRecorded {
+    /// The resource declares no state, so its outputs are not kept.
+    // TODO: mitigate by adding provider Read operation
+    Untracked,
+    /// Its state resource holds no live record of it.
+    Unrecorded { state_path: ComponentPath },
+}
+
+impl NotRecorded {
+    /// The error for a caller that has no way to carry on without the value.
+    fn into_error(self, resource: &ComponentPath) -> anyhow::Error {
+        match self {
+            NotRecorded::Untracked => anyhow::anyhow!(
+                "Resource {} declares no state, so its outputs are not recorded",
+                resource
+            ),
+            NotRecorded::Unrecorded { state_path } => anyhow::anyhow!(
+                "Resource {} has no live record in {} to work from",
+                resource,
+                state_path
+            ),
+        }
+    }
+}
+
+/// What a read-only command was doing when a dependency could not be read.
+fn read_only_context(dep: &NamedProperty) -> String {
+    format!(
+        "the current command uses the deployment in read-only mode, so output {}.{} has to come \
+         from the state",
+        dep.resource, dep.name
+    )
 }
 
 /// A dependency that occurs not merely between inputs and outputs of resources,
@@ -159,6 +196,10 @@ pub enum Goal {
     /// Get a resource output value (goes to ApplyResource).
     /// Note: path is only used for logging; id is the source of truth.
     GetResourceOutputValue(Id<ResourceType>, ComponentPath, String, MutationCapability),
+    /// Read a resource output value from the state, for a command that holds
+    /// no [`MutationCapability`] and so cannot apply the resource.
+    /// Note: path is only used for logging; id is the source of truth.
+    ReadResourceOutputValue(Id<ResourceType>, ComponentPath, String),
     /// Apply a single resource.
     /// Note: path is only used for logging; id is the source of truth.
     ApplyResource(Id<ResourceType>, ComponentPath, MutationCapability),
@@ -214,6 +255,9 @@ impl Display for Goal {
                     path, input
                 )
             }
+            Goal::ReadResourceOutputValue(_, path, property) => {
+                write!(f, "Read output {} of {} from the state", property, path)
+            }
             Goal::GetResourceOutputValue(_, path, property, _cap) => {
                 write!(
                     f,
@@ -248,6 +292,8 @@ pub enum Outcome {
     ResourceInputsListed(Vec<String>),
     ResourceInputValue(Value),
     ResourceOutputValue, /*Value ignored because passed eagerly before ResourceOutputs, a dependency of this.*/
+    /// An output from state, or the reason we don't have it
+    ResourceOutputRead(Result<(), NotRecorded>),
     ResourceOutputs(nixops4_resource::schema::v0::ExtantResource),
     RunState(Arc<crate::state::StateHandle>),
 }
@@ -416,35 +462,38 @@ impl WorkContext {
         }
     }
 
-    /// Resolve a dependency by requiring the resource output value.
+    /// Resolve a dependency: apply the resource where a capability allows it,
+    /// and read the state otherwise, where the inner `Err` says why there is
+    /// no value.
     async fn resolve_dependency(
         &self,
         context: &TaskContext<Self>,
         dep: &NamedProperty,
         mutation_cap: Option<MutationCapability>,
-    ) -> Result<()> {
-        // TODO: pass the command name (e.g. "state dump") into the error
-        // so users know which invocation triggered read-only mode.
-        let cap = mutation_cap.with_context(|| {
-            format!(
-                "the current command uses the deployment in read-only mode, \
-                 but this depends on output {}.{}, which requires applying \
-                 that resource first",
-                dep.resource, dep.name
-            )
-        })?;
+    ) -> Result<Result<(), NotRecorded>> {
         let dep_id = resolve_resource_path(context, &dep.resource).await?;
+        let goal = match mutation_cap {
+            Some(cap) => {
+                Goal::GetResourceOutputValue(dep_id, dep.resource.clone(), dep.name.clone(), cap)
+            }
+            // TODO: name the running command in the error, so that a user
+            //   knows which invocation refused to apply. It belongs in a
+            //   field of the context rather than in the goal, which is also
+            //   the task lookup key.
+            None => Goal::ReadResourceOutputValue(dep_id, dep.resource.clone(), dep.name.clone()),
+        };
         let r = context
-            .require(Goal::GetResourceOutputValue(
-                dep_id,
-                dep.resource.clone(),
-                dep.name.clone(),
-                cap,
-            ))
+            .require(goal)
             .await
             .with_context(|| format!("resolving dependency {}.{}", dep.resource, dep.name))?;
-        clone_result(&r)?;
-        Ok(())
+        let outcome = match mutation_cap {
+            Some(_) => clone_result(&r)?,
+            None => clone_result(&r).with_context(|| read_only_context(dep))?,
+        };
+        match outcome {
+            Outcome::ResourceOutputRead(read) => Ok(read),
+            _ => Ok(Ok(())),
+        }
     }
 
     /// Low-level helper to send ListMembers request and receive response.
@@ -635,7 +684,15 @@ impl WorkContext {
                     return Ok(Outcome::MembersListed(Ok(names)));
                 }
                 StepResult::Needs(dep) => match mutation_cap {
-                    Some(cap) => self.resolve_dependency(&context, &dep, Some(cap)).await?,
+                    Some(cap) => {
+                        self.resolve_dependency(&context, &dep, Some(cap))
+                            .await?
+                            .expect("a mutation capability resolves every dependency");
+                    }
+                    // A preview must report this rather than read the
+                    // state: it runs inside an apply, where the state
+                    // resource may not be applied yet. A read-only command
+                    // could read it, but both arrive here as no capability.
                     None => {
                         return Ok(Outcome::MembersListed(Err(StructuralDependency {
                             path: Some(composite_path),
@@ -736,7 +793,15 @@ impl WorkContext {
                     return Ok(Outcome::MemberLoaded(Ok(handle)));
                 }
                 StepResult::Needs(dep) => match mutation_cap {
-                    Some(cap) => self.resolve_dependency(&context, &dep, Some(cap)).await?,
+                    Some(cap) => {
+                        self.resolve_dependency(&context, &dep, Some(cap))
+                            .await?
+                            .expect("a mutation capability resolves every dependency");
+                    }
+                    // A preview must report this rather than read the
+                    // state: it runs inside an apply, where the state
+                    // resource may not be applied yet. A read-only command
+                    // could read it, but both arrive here as no capability.
                     None => {
                         return Ok(Outcome::MemberLoaded(Err(StructuralDependency {
                             path: None,
@@ -784,7 +849,8 @@ impl WorkContext {
 
     /// Get resource provider info, retrying on dependency.
     /// See [`StepResult::Needs`] for caching/retry semantics.
-    /// With mutation_cap None: errors on unresolved dependency instead of resolving it.
+    /// With mutation_cap None: a dependency is read from the state where that
+    /// resource is recorded, and is an error where it is not.
     async fn perform_get_resource_provider_info(
         &self,
         context: TaskContext<Self>,
@@ -796,8 +862,18 @@ impl WorkContext {
             match self.eval_get_resource_provider_info(id).await? {
                 StepResult::Done(info) => return Ok(Outcome::ResourceProviderInfo(info)),
                 StepResult::Needs(dep) => {
-                    self.resolve_dependency(&context, &dep, mutation_cap)
-                        .await?;
+                    match self
+                        .resolve_dependency(&context, &dep, mutation_cap)
+                        .await?
+                    {
+                        Ok(()) => {}
+                        // This request answers with a value and has no way to
+                        // report that the structure is unknown, so it stops.
+                        Err(not_recorded) => {
+                            return Err(not_recorded.into_error(&dep.resource))
+                                .with_context(|| read_only_context(&dep))
+                        }
+                    }
                 }
             }
         }
@@ -839,7 +915,8 @@ impl WorkContext {
 
     /// List resource inputs, retrying on dependency.
     /// See [`StepResult::Needs`] for caching/retry semantics.
-    /// With mutation_cap None: errors on unresolved dependency instead of resolving it.
+    /// With mutation_cap None: a dependency is read from the state where that
+    /// resource is recorded, and is an error where it is not.
     async fn perform_list_resource_inputs(
         &self,
         context: TaskContext<Self>,
@@ -853,8 +930,18 @@ impl WorkContext {
                     return Ok(Outcome::ResourceInputsListed(input_names))
                 }
                 StepResult::Needs(dep) => {
-                    self.resolve_dependency(&context, &dep, mutation_cap)
-                        .await?;
+                    match self
+                        .resolve_dependency(&context, &dep, mutation_cap)
+                        .await?
+                    {
+                        Ok(()) => {}
+                        // This request answers with a value and has no way to
+                        // report that the structure is unknown, so it stops.
+                        Err(not_recorded) => {
+                            return Err(not_recorded.into_error(&dep.resource))
+                                .with_context(|| read_only_context(&dep))
+                        }
+                    }
                 }
             }
         }
@@ -900,8 +987,18 @@ impl WorkContext {
                                 break Ok(Outcome::ResourceInputValue(value))
                             }
                             StepResult::Needs(dep) => {
-                                self.resolve_dependency(&context, &dep, mutation_cap)
-                                    .await?;
+                                match self
+                                    .resolve_dependency(&context, &dep, mutation_cap)
+                                    .await?
+                                {
+                                    Ok(()) => {}
+                                    // An input value is a value, so an
+                                    // unknown structure stops this request.
+                                    Err(not_recorded) => {
+                                        break Err(not_recorded.into_error(&dep.resource))
+                                            .with_context(|| read_only_context(&dep))
+                                    }
+                                }
                             }
                         },
                         _ => bail!(
@@ -913,6 +1010,47 @@ impl WorkContext {
                 EvalResponse::TracingEvent(_) => {}
             }
         }
+    }
+
+    /// Answer an output for a read-only command, from the state.
+    async fn perform_read_resource_output_value(
+        &self,
+        context: TaskContext<Self>,
+        id: Id<ResourceType>,
+        resource_path: ComponentPath,
+        property: String,
+    ) -> Result<Outcome> {
+        let provider_info =
+            get_resource_provider_info(&context, id, resource_path.clone(), READ_ONLY)
+                .await?
+                .await?;
+        let recorded = match tracking(&context, &resource_path, &provider_info, READ_ONLY).await? {
+            Tracking::Recorded { recorded, .. } => recorded,
+            Tracking::Unrecorded { state_path, .. } => {
+                return Ok(Outcome::ResourceOutputRead(Err(NotRecorded::Unrecorded {
+                    state_path,
+                })))
+            }
+            Tracking::Untracked => {
+                return Ok(Outcome::ResourceOutputRead(Err(NotRecorded::Untracked)))
+            }
+        };
+        check_recorded_type(&recorded, &provider_info)?;
+        if !recorded.output_properties.contains_key(&property) {
+            bail!(
+                "Resource {} does not have output {} in the state",
+                resource_path,
+                property
+            );
+        }
+        self.publish_resource_outputs(
+            &resource_path,
+            recorded.input_properties.clone(),
+            recorded.output_properties.clone(),
+            recorded.type_.clone(),
+        )
+        .await?;
+        Ok(Outcome::ResourceOutputRead(Ok(())))
     }
 
     async fn perform_get_resource_output_value(
@@ -1037,7 +1175,10 @@ impl WorkContext {
         let (state, mut saved_past_resource) =
             match tracking(&context, &resource_path, &provider_info, Some(mutation_cap)).await? {
                 Tracking::Untracked => (None, None),
-                Tracking::Unrecorded { handle } => (Some(handle), None),
+                Tracking::Unrecorded {
+                    state_path: _,
+                    handle,
+                } => (Some(handle), None),
                 Tracking::Recorded { handle, recorded } => (Some(handle), Some(recorded)),
             };
 
@@ -1294,6 +1435,18 @@ impl TaskWork for WorkContext {
                         "Getting resource input value",
                         resource = ?resource_path_2,
                         input = input_name_2
+                    ))
+                    .await
+            }
+
+            Goal::ReadResourceOutputValue(id, path, property) => {
+                let path_2 = path.clone();
+                let property_2 = property.clone();
+                self.perform_read_resource_output_value(context, id, path, property)
+                    .instrument(info_span!(
+                        "Reading resource output value",
+                        resource = ?path_2,
+                        property = property_2
                     ))
                     .await
             }
@@ -1716,7 +1869,10 @@ pub(crate) async fn tracking(
 
     Ok(match handle.recorded(resource_path).await {
         Some(recorded) => Tracking::Recorded { handle, recorded },
-        None => Tracking::Unrecorded { handle },
+        None => Tracking::Unrecorded {
+            state_path: state_resource_path.clone(),
+            handle,
+        },
     })
 }
 

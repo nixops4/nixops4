@@ -160,6 +160,14 @@
                   type = providers.local.state_file;
                   inputs.name = members.upstream.outputs.value;
                 };
+                # Tracked in `state`, so that a dump of `state` has a record
+                # to show, which tells it apart from the other state file
+                # here and from a state file that is not there at all.
+                members.leaf = {
+                  type = providers.local.memo;
+                  state = members.state;
+                  inputs.initialize_with = "leaf-of-stateful";
+                };
               };
 
             # This is a comprehensive nested deployment test
