@@ -1044,13 +1044,7 @@ impl WorkContext {
         let inputs = clone_result(inputs_thunk.force().await)?;
 
         if let Some(ref past_resource) = saved_past_resource {
-            if past_resource.type_ != provider_info.resource_type {
-                bail!(
-                    "Resource type change is not supported: {} != {}",
-                    past_resource.type_,
-                    provider_info.resource_type
-                );
-            }
+            check_recorded_type(past_resource, &provider_info)?;
             // The skip optimization: see "Skipping Unchanged Resources" in
             // doc/manual/src/concept/resource.md for the assumptions.
             if inputs == past_resource.input_properties {
@@ -1724,6 +1718,21 @@ pub(crate) async fn tracking(
         Some(recorded) => Tracking::Recorded { handle, recorded },
         None => Tracking::Unrecorded { handle },
     })
+}
+
+/// Refuse a record of a resource that the declaration now gives another type.
+fn check_recorded_type(
+    recorded: &crate::state::ResourceState,
+    declaration: &ResourceProviderInfo,
+) -> Result<()> {
+    if recorded.type_ != declaration.resource_type {
+        bail!(
+            "Resource type change is not supported: {} != {}",
+            recorded.type_,
+            declaration.resource_type
+        );
+    }
+    Ok(())
 }
 
 /// A path with a parent, so it names a member of the composite at that parent.
