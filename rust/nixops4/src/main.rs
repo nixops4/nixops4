@@ -89,6 +89,10 @@ async fn run_args(interrupt_state: &InterruptState, args: Args) -> Result<()> {
                 .replace(
                     "flake or nixops4.nix discovery",
                     "[flake or `nixops4.nix` discovery](../root-expression.md#where-nixops4-looks)",
+                )
+                .replace(
+                    "read-only resolution",
+                    "[read-only resolution](../concept/resource.md#read-only-resolution)",
                 );
             println!("{}", markdown);
             Ok(())
@@ -273,8 +277,9 @@ enum State {
     /// Dump the current state stored in a state-providing resource as JSON.
     ///
     /// This is a read-only command that does not create or modify resources.
-    /// If the resource path cannot be resolved without applying other resources
-    /// (e.g., it depends on another resource's output), the command fails.
+    ///
+    /// Where it needs another resource's output, read-only resolution takes
+    /// the value from the state.
     ///
     /// Plumbing: the output is the raw state contents, which may contain
     /// unencrypted secrets. Do not paste it into bug reports or send it over
