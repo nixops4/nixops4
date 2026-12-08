@@ -41,6 +41,12 @@ runCommand "itest-nixops4-with-local"
     ];
   }
   ''
+    # Each case should get its own subshell and should not depend on the cases
+    # before it; shared setup belongs at the top. Some topics fall short of
+    # that, which is to be resolved later.
+    #
+    # The headings only structure the log: h1 names a topic, h2 a case or a
+    # step in one.
     hr() {
       echo -----------------------------------------------------------------------
     }
