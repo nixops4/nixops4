@@ -2,6 +2,7 @@ mod application;
 mod apply;
 mod complete;
 mod control;
+mod destroy_resource;
 mod eval_client;
 mod interrupt;
 mod logging;
@@ -15,9 +16,8 @@ use clap::{ColorChoice, CommandFactory as _, Parser, Subcommand};
 use clap_complete::engine::ArgValueCompleter;
 use clap_complete::env::CompleteEnv;
 use interrupt::{set_up_process_interrupt_handler, InterruptState};
-use nixops4_core::eval_api::{ComponentHandle, ComponentPath};
+use nixops4_core::eval_api::ComponentPath;
 use options::Options;
-use work::{clone_anyhow_from_arc, Goal, Outcome};
 
 fn main() {
     // Handle shell completion if requested via environment.
@@ -58,6 +58,25 @@ async fn run_args(interrupt_state: &InterruptState, args: Args) -> Result<()> {
             };
             Ok(())
         }
+        Commands::Resource(sub) => {
+            match sub {
+                Resource::Destroy {
+                    resource_path,
+                    yes_destroy_state,
+                } => {
+                    let mut logging = set_up_logging(interrupt_state, &args)?;
+                    destroy_resource::destroy_resource(
+                        interrupt_state,
+                        &args.options,
+                        resource_path,
+                        *yes_destroy_state,
+                    )
+                    .await?;
+                    logging.tear_down()?;
+                }
+            };
+            Ok(())
+        }
         Commands::State(sub) => {
             match sub {
                 State::Dump { path } => {
@@ -90,6 +109,10 @@ async fn run_args(interrupt_state: &InterruptState, args: Args) -> Result<()> {
                 .replace(
                     "flake or nixops4.nix discovery",
                     "[flake or `nixops4.nix` discovery](../root-expression.md#where-nixops4-looks)",
+                )
+                .replace(
+                    "read-only resolution",
+                    "[read-only resolution](../concept/resource.md#read-only-resolution)",
                 );
             println!("{}", markdown);
             Ok(())
@@ -141,32 +164,30 @@ async fn members_list(
         options,
         |_work_context, tasks| async move {
             let composite_id = work::resolve_composite_path(&tasks, target_path.clone())
+                .await?
                 .await
                 .context(format!(
                     "Failed to resolve path '{}' for members list",
                     target_path
                 ))?;
 
-            // Use ListMembers goal without mutation capability (preview mode)
-            let result = tasks
-                .run(Goal::ListMembers(composite_id, target_path.clone(), None))
-                .await;
+            // Listing without a mutation capability, so a structural
+            // dependency is reported rather than resolved (preview mode).
+            let members = work::list_members(&tasks, composite_id, target_path.clone(), None)
+                .await?
+                .await
+                .with_context(|| format!("Failed to list members at '{}'", target_path))?;
 
-            // Extract member names from the result
-            match result.as_ref() {
-                Ok(Outcome::MembersListed(Ok(names))) => Ok(names.clone()),
-                Ok(Outcome::MembersListed(Err(dep))) => {
-                    bail!(
-                        "Cannot list members at '{}': blocked by structural dependency (depends on {}.{})",
-                        target_path,
-                        dep.depends_on.resource,
-                        dep.depends_on.name,
-                    )
-                }
-                Ok(other) => {
-                    bail!("Unexpected outcome from ListMembers: {:?}", other)
-                }
-                Err(e) => bail!("Failed to list members at '{}': {}", target_path, e),
+            match members {
+                Ok(names) => Ok(names),
+                // `target_path` resolved above, so the dependency is on its
+                // own member set.
+                Err(dep) => bail!(
+                    "Cannot list members at '{}': blocked by structural dependency (depends on {}.{})",
+                    target_path,
+                    dep.depends_on.resource,
+                    dep.depends_on.name,
+                ),
             }
         },
     )
@@ -185,67 +206,44 @@ async fn dump_state(
         interrupt_state,
         options,
         |_work_context, tasks| async move {
-            // Split path into parent composite + resource name
-            let (parent_path, name) = resource_path.parent().ok_or_else(|| {
+            let path = work::MemberPath::from_path(resource_path.clone()).ok_or_else(|| {
                 anyhow::anyhow!(
-                    "empty path refers to the root deployment, not a resource; \
+                    "An empty path refers to the root deployment, not a resource; \
                      specify a state-providing resource, e.g. 'myDeployment.state'"
                 )
             })?;
-
-            // Resolve parent composite
-            let parent_id = work::resolve_composite_path(&tasks, parent_path)
+            let resource_id = match work::resolve_resource(&tasks, &path)
                 .await
-                .context(format!("Failed to dump state stored in {}", resource_path))?;
-
-            // Load the member and verify it's a resource
-            let load_result = tasks
-                .run(Goal::LoadMember(parent_id, name.to_string(), None))
-                .await;
-            let resource_id = match load_result.as_ref() {
-                Ok(Outcome::MemberLoaded(Ok(ComponentHandle::Resource(id)))) => *id,
-                Ok(Outcome::MemberLoaded(Ok(ComponentHandle::Composite(_)))) => {
-                    bail!(
-                        "'{}' is a composite (deployment), not an individual resource. \
-                         Specify a state-providing resource, e.g., '{}.state'.",
-                        resource_path,
-                        resource_path
-                    )
-                }
-                Ok(Outcome::MemberLoaded(Err(dep))) => {
-                    // TODO: resolve dependencies in read-only mode via state
-                    //       (https://github.com/nixops4/nixops4/issues/164)
-                    bail!(
-                        "Cannot load '{}': blocked by structural dependency (depends on {}.{})",
-                        resource_path,
-                        dep.depends_on.resource,
-                        dep.depends_on.name,
-                    )
-                }
-                Ok(other) => bail!("Unexpected outcome from LoadMember: {:?}", other),
-                Err(e) => {
-                    return Err(clone_anyhow_from_arc(e))
-                        .context(format!("Failed to dump state stored in {}", resource_path))
-                }
+                .with_context(|| format!("Failed to dump state stored in {}", resource_path))?
+            {
+                Ok(id) => id,
+                Err(work::ResourceResolutionError::Composite) => bail!(
+                    "'{}' is a composite (deployment), not an individual resource. \
+                     Specify a state-providing resource, e.g., '{}.state'.",
+                    resource_path,
+                    resource_path
+                ),
+                // TODO: resolve dependencies in read-only mode via state
+                //       (https://github.com/nixops4/nixops4/issues/164)
+                Err(work::ResourceResolutionError::Dependency(dep)) => bail!(
+                    "Cannot load '{}': blocked by structural dependency (depends on {}.{})",
+                    resource_path,
+                    dep.depends_on.resource,
+                    dep.depends_on.name,
+                ),
             };
 
-            let run_result = tasks
-                .run(Goal::RunState(
-                    resource_id,
-                    resource_path.clone(),
-                    None, /* read-only: resolves inputs without applying */
-                ))
-                .await;
-            let state_handle = match run_result.as_ref() {
-                Ok(Outcome::RunState(handle)) => handle.clone(),
-                Ok(other) => bail!("Unexpected outcome from RunState: {:?}", other),
-                Err(e) => {
-                    return Err(clone_anyhow_from_arc(e)).context(format!(
-                        "'{}' could not be read as a state provider",
-                        resource_path
-                    ))
-                }
-            };
+            let state_handle = work::run_state(
+                &tasks,
+                resource_id,
+                resource_path.clone(),
+                None, /* read-only: resolves inputs without applying */
+            )
+            .await?
+            .await
+            .with_context(|| {
+                format!("'{}' could not be read as a state provider", resource_path)
+            })?;
 
             // Read current state and serialize to JSON
             let state = state_handle.current.lock().await;
@@ -295,12 +293,34 @@ enum Members {
 }
 
 #[derive(Subcommand, Debug)]
+enum Resource {
+    /// Destroy a resource, removing it from both the provider and state.
+    ///
+    /// If a resource is tracked, it is destroyed as the state records it,
+    /// without evaluating its inputs. Otherwise, it is destroyed based on its
+    /// declaration, which has to evaluate without applying anything: an input
+    /// that takes the output of a resource with no live record of its own
+    /// stops the destroy.
+    Destroy {
+        /// Resource path (dot-separated, e.g., "neatservice.prod.appvm")
+        #[arg(add = ArgValueCompleter::new(complete::component_path_completer_resource))]
+        resource_path: ComponentPath,
+
+        /// Allow destroying a resource that stores the state of other
+        /// resources. Without this, destroying one fails.
+        #[arg(long)]
+        yes_destroy_state: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum State {
     /// Dump the current state stored in a state-providing resource as JSON.
     ///
     /// This is a read-only command that does not create or modify resources.
-    /// If the resource path cannot be resolved without applying other resources
-    /// (e.g., it depends on another resource's output), the command fails.
+    ///
+    /// Where it needs another resource's output, read-only resolution takes
+    /// the value from the state.
     ///
     /// Plumbing: the output is the raw state contents, which may contain
     /// unencrypted secrets. Do not paste it into bug reports or send it over
@@ -324,6 +344,10 @@ enum Commands {
     /// Commands that operate on component members
     #[command(subcommand)]
     Members(Members),
+
+    /// Commands that operate on a single resource
+    #[command(subcommand)]
+    Resource(Resource),
 
     /// Commands that operate on deployment state
     #[command(subcommand)]

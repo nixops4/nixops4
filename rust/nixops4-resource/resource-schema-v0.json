@@ -30,6 +30,16 @@
       "title": "Output properties",
       "description": "Arbitrary fields that make up the output properties. The set of fields is determined by the resource provider implementation. Unknown fields will be ignored by the Nix expressions."
     },
+    "privateState": {
+      "type": ["object", "array", "string", "number", "boolean", "null"],
+      "title": "Provider-owned private state",
+      "description": "Arbitrary JSON value that NixOps4 stores as a black box, to hand it back between operations. `null` when the resource has no private state.",
+      "x-rust-type": {
+        "crate": "serde_json",
+        "version": "1.0.0",
+        "path": "serde_json::Value"
+      }
+    },
     "ExtantResource": {
       "type": "object",
       "properties": {
@@ -41,11 +51,15 @@
         },
         "outputProperties": {
           "$ref": "#/definitions/outputProperties"
+        },
+        "privateState": {
+          "$ref": "#/definitions/privateState"
         }
       },
       "required": [
         "type",
-        "inputProperties"
+        "inputProperties",
+        "privateState"
       ],
       "additionalProperties": false
     },
@@ -77,10 +91,14 @@
         "outputProperties": {
           "$ref": "#/definitions/outputProperties",
           "description": "The properties of the created resource. The resource provider may return additional properties that are not defined in the resource type schema. It is not recommended to return verbatim inputProperties here, because that invites a dependency on the provider for information that is already known, deteriorating the user experience; concurrency, completeness of plan, unnecessary strictness, etc."
+        },
+        "privateState": {
+          "$ref": "#/definitions/privateState"
         }
       },
       "required": [
-        "outputProperties"
+        "outputProperties",
+        "privateState"
       ],
       "additionalProperties": false
     },
@@ -105,15 +123,21 @@
       "properties": {
         "outputProperties": {
           "$ref": "#/definitions/outputProperties"
+        },
+        "privateState": {
+          "$ref": "#/definitions/privateState"
         }
       },
       "required": [
-        "outputProperties"
+        "outputProperties",
+        "privateState"
       ],
       "additionalProperties": false
     },
     "StateResourceReadRequest": {
       "type": "object",
+      "title": "Read the state a state resource holds",
+      "description": "Read all state that the state resource holds.\n\nA state resource may be asked for its state before anything created it, by a command that reads the deployment and applies nothing. The provider answers with no state at all where the state is not there, and fails where the inputs show that the state cannot be created later, such as a directory that is not there. No state is not a promise that a create will work, because such a check can go stale between the read and the create. Whether a state that is not there is an error is for NixOps to decide, which knows whether this state resource has a record of its own.",
       "properties": {
         "resource": {
           "$ref": "#/definitions/ExtantResource"
@@ -128,10 +152,10 @@
       "type": "object",
       "properties": {
         "state": {
-          "type": "object",
+          "type": ["object", "null"],
           "additionalProperties": true,
           "title": "State",
-          "description": "The state of all the managed resources. This method is only implemented by resources that function as a state storage."
+          "description": "The state of all the managed resources, or null where the state resource holds no state at all. This method is only implemented by resources that function as a state storage."
         }
       },
       "required": [
@@ -168,6 +192,23 @@
       "additionalProperties": false
     },
     "StateResourceEventResponse": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "DestroyResourceRequest": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "$ref": "#/definitions/ExtantResource"
+        }
+      },
+      "required": [
+        "resource"
+      ],
+      "additionalProperties": false
+    },
+    "DestroyResourceResponse": {
       "type": "object",
       "properties": {},
       "additionalProperties": false
@@ -237,6 +278,18 @@
           "required": [
             "stateResourceReadRequest"
           ]
+        },
+        {
+          "type": "object",
+          "title": "DestroyResourceRequest",
+          "properties": {
+            "destroyResourceRequest": {
+              "$ref": "#/definitions/DestroyResourceRequest"
+            }
+          },
+          "required": [
+            "destroyResourceRequest"
+          ]
         }
       ]
     },
@@ -290,6 +343,18 @@
           },
           "required": [
             "stateResourceReadResponse"
+          ]
+        },
+        {
+          "type": "object",
+          "title": "DestroyResourceResponse",
+          "properties": {
+            "destroyResourceResponse": {
+              "$ref": "#/definitions/DestroyResourceResponse"
+            }
+          },
+          "required": [
+            "destroyResourceResponse"
           ]
         },
         {

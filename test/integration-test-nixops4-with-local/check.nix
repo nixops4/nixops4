@@ -41,6 +41,12 @@ runCommand "itest-nixops4-with-local"
     ];
   }
   ''
+    # Each case should get its own subshell and should not depend on the cases
+    # before it; shared setup belongs at the top. Some topics fall short of
+    # that, which is to be resolved later.
+    #
+    # The headings only structure the log: h1 names a topic, h2 a case or a
+    # step in one.
     hr() {
       echo -----------------------------------------------------------------------
     }
@@ -90,7 +96,10 @@ runCommand "itest-nixops4-with-local"
 
       cp ${
         (formats.json { }).generate "binaries.json" {
-          inherit (inputs.self.packages.${stdenv.hostPlatform.system}) nixops4-resources-local-release;
+          inherit (inputs.self.packages.${stdenv.hostPlatform.system})
+            nixops4-resources-local-release
+            nixops4-resources-fixture-release
+            ;
         }
       } binaries.json
 
@@ -149,6 +158,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "Failed to resolve path 'nestedDeployment.nonExistentPath'" err.log
         grep "attribute.*nonExistentPath.*not found" err.log
       )
@@ -164,6 +174,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "Failed to resolve path 'statefulDeployment.state'" err.log
         grep -F "Expected composite at statefulDeployment.state, but found resource" err.log
       )
@@ -372,6 +383,33 @@ runCommand "itest-nixops4-with-local"
       rm -f structural-deployments.stdout structural-deployments-state.json
     )
 
+    h1 "STRUCTURAL DEPENDENCY: NAMES THE BLOCKED ANCESTOR, NOT THE FULL PATH"
+    (
+      set -x
+      echo "=== Testing that resolving a deeper path under a blocked ancestor names the ancestor ==="
+
+      # With the state file gone (previous block), selector's value is
+      # unresolved again, so childResource's own existence is a structural
+      # dependency once more. Ask for a path one segment deeper than the
+      # blocked ancestor: the failure has to name childResource itself, not
+      # just the full, deeper path this command was given.
+      (
+        set +e
+        nixops4 members list structuralDeploymentsAttr.conditionalChild.childResource.extra --show-trace 2> ancestor-err.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+
+      grep -F "Failed to resolve path 'structuralDeploymentsAttr.conditionalChild.childResource.extra' for members list" ancestor-err.log
+      grep -F "while resolving 'structuralDeploymentsAttr.conditionalChild.childResource'" ancestor-err.log
+      grep -F "Structural dependency while loading member 'structuralDeploymentsAttr.conditionalChild.childResource'" ancestor-err.log
+
+      mv ancestor-err.log $out/logs/ancestor-blocked.stderr
+    )
+
     h1 STRUCTURAL DEPENDENCY: CONDITIONAL RESOURCES IN COMPOSITE
     (
       set -x
@@ -484,6 +522,44 @@ runCommand "itest-nixops4-with-local"
       rm -f nested-output2.stdout nested-parent-state.json nested-state.json
     )
 
+    h1 "ERROR HANDLING: AN EVALUATION ERROR SAYS WHAT NIXOPS4 ASKED FOR"
+    (
+      set -x
+      # Each deployment throws in a different place, to cover the context
+      # nixops4 adds to what the evaluator answers.
+      # Arg 1: deployment, subsequent args: strings that must occur on stderr.
+      assert_eval_error() {
+        local deployment="$1"
+        shift
+        local log="eval-error-$deployment.stderr"
+        (
+          set +e
+          nixops4 apply -v "$deployment" --show-trace > /dev/null 2> "$log"
+          [[ $? != 0 ]]
+        )
+        local expected
+        for expected in "$@"; do
+          grep -F "$expected" "$log" || { cat "$log"; exit 1; }
+        done
+        mv "$log" "$out/logs/$log"
+      }
+
+      assert_eval_error evalErrorInMember \
+        "while evaluating the kind of member evalErrorInMember.bad:" boom-member
+      # A throwing `type` surfaces through the kind request as well, because
+      # the module system forces the member's `_export` to answer it.
+      assert_eval_error evalErrorInType \
+        "while evaluating the kind of member evalErrorInType.bad:" boom-type
+      assert_eval_error evalErrorInState \
+        "while evaluating the provider of resource evalErrorInState.bad:" boom-state
+      assert_eval_error evalErrorListMembers \
+        "while evaluating the members of evalErrorListMembers:" boom-list-members
+      assert_eval_error evalErrorInInputs \
+        "while evaluating the inputs of resource evalErrorInInputs.bad:" boom-inputs
+      assert_eval_error evalErrorInInputValue \
+        "while evaluating input 'executable' of resource evalErrorInInputValue.bad:" boom-input-value
+    )
+
     h1 ERROR HANDLING: STATE POINTS TO COMPOSITE
     (
       set -x
@@ -501,9 +577,8 @@ runCommand "itest-nixops4-with-local"
         }
       )
 
-      # Verify we get the expected error message about invalid state reference
-      grep -E "Invalid state reference|Expected resource.*found composite" state-composite-err.log || {
-        echo "ERROR: Expected error about invalid state reference or composite/resource mismatch"
+      grep -F "Invalid state reference 'statePointsToComposite.nestedComposite' for resource statePointsToComposite.badResource" state-composite-err.log || {
+        echo "ERROR: Expected the state reference error to name the resource"
         cat state-composite-err.log
         exit 1
       }
@@ -529,9 +604,14 @@ runCommand "itest-nixops4-with-local"
         }
       )
 
-      # Verify we get an error about missing member or invalid state reference
-      grep -E "Invalid state reference|not found|does not exist" state-nonexistent-err.log || {
-        echo "ERROR: Expected error about invalid state reference or missing member"
+      grep -F "Error while loading member 'statePointsToNonexistent.nonExistentMember'" state-nonexistent-err.log || {
+        echo "ERROR: Expected the error to name the member that could not be loaded"
+        cat state-nonexistent-err.log
+        exit 1
+      }
+
+      grep -F "Invalid state reference 'statePointsToNonexistent.nonExistentMember' for resource statePointsToNonexistent.badResource" state-nonexistent-err.log || {
+        echo "ERROR: Expected the state reference error to name the resource"
         cat state-nonexistent-err.log
         exit 1
       }
@@ -557,15 +637,40 @@ runCommand "itest-nixops4-with-local"
         }
       )
 
-      # Verify we get the expected error message about invalid state reference or path traversal
-      grep -E "Invalid state reference|Expected composite.*found resource" state-bad-path-err.log || {
-        echo "ERROR: Expected error about invalid state reference or composite/resource mismatch"
+      # One grep for both halves, so a line inserted between them fails it.
+      grep -F "Invalid state reference 'stateInNonexistentComposite.simpleResource.child' for resource stateInNonexistentComposite.badResource: Expected composite at stateInNonexistentComposite.simpleResource, but found resource" state-bad-path-err.log || {
+        echo "ERROR: Expected the state reference error to name the resource"
         cat state-bad-path-err.log
         exit 1
       }
 
       # Clean up
       mv state-bad-path-err.log $out/logs/state-in-nonexistent-composite.stderr
+    )
+
+    h1 ERROR HANDLING: STATE REFERENCES NON-STATE-PROVIDING RESOURCE
+    (
+      set -x
+      echo "=== Testing error when the state reference names a resource that does not store nixops state ==="
+
+      (
+        set +e
+        nixops4 apply -v stateIsNotAStateResource 3>&1 1>&2 2>&3 | tee state-not-store-err.log
+        exit_code=$?
+        [[ $exit_code != 0 ]] || {
+          echo "ERROR: Expected apply to fail but it succeeded"
+          exit 1
+        }
+      )
+
+      grep -F "Resource stateIsNotAStateResource.plainFile is referenced in a \`state\` option, but resources of type 'file' do not store state. Reference a resource whose type sets \`providesState = true\` instead." state-not-store-err.log || {
+        echo "ERROR: Expected the error to name the resource and its type"
+        cat state-not-store-err.log
+        exit 1
+      }
+
+      # Clean up
+      mv state-not-store-err.log $out/logs/state-is-not-a-state-resource.stderr
     )
 
     h1 ERROR HANDLING: CIRCULAR DEPENDENCY
@@ -584,6 +689,7 @@ runCommand "itest-nixops4-with-local"
           echo "ERROR: Expected apply to fail but it succeeded"
           exit 1
         }
+        set -e
         [[ ! -s circular.stdout ]]
         grep -A100 "^nixops4 error:" circular.stderr > circular-err.log
       )
@@ -642,6 +748,7 @@ runCommand "itest-nixops4-with-local"
           echo "ERROR: Expected apply to fail but it succeeded"
           exit 1
         }
+        set -e
         [[ ! -s structural-cycle.stdout ]]
       )
 
@@ -655,6 +762,624 @@ runCommand "itest-nixops4-with-local"
       # Clean up
       mv structural-cycle.stderr $out/logs/structural-cycle.stderr
       rm -f structural-cycle.stdout
+    )
+
+    h1 "PRIVATE STATE WITH NOWHERE TO GO"
+    (
+      set -x
+      # A provider may answer a stateless create with private state, which
+      # NixOps4 cannot keep. The apply succeeds and says so, rather than
+      # dropping the value in silence.
+      nixops4 apply -v discardedPrivateStateDeployment --show-trace \
+        2> discarded-private-state.stderr || {
+        cat discarded-private-state.stderr
+        exit 1
+      }
+
+      grep -F "Provider for discardedPrivateStateDeployment.thing returned private state for a resource without state" \
+        discarded-private-state.stderr || {
+        cat discarded-private-state.stderr
+        exit 1
+      }
+
+      mv discarded-private-state.stderr $out/logs/discarded-private-state.stderr
+    )
+
+    h1 PRIVATE STATE PERSISTENCE
+    (
+      set -x
+      echo "=== Testing privateState round-trip across apply cycles ==="
+
+      # First apply: create the echo resource, which stashes
+      # "PRIVATE_STATE_TOKEN" as its opaque private state via the
+      # resource protocol's `privateState` slot.
+      nixops4 apply -v privateStateDeployment --show-trace
+
+      test -f private-state.json
+
+      # The state must record the private-state blob under the resource
+      # entry, not just the input properties.
+      nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump.json
+      jq -e '.deployments.privateStateDeployment.resources.echo.private_state == "PRIVATE_STATE_TOKEN"' \
+        private-state-dump.json
+
+      # Change inputs so nixops4 issues an Update: rotate to a new value, and
+      # have the fixture provider assert that the prior private state is the
+      # token from the previous cycle. The provider does that assertion: with
+      # a wrong prior value the apply would fail with
+      # `expected private state ..., got ...`.
+      sed -i \
+        -e 's|inputs.new_private_state = "PRIVATE_STATE_TOKEN";|inputs.new_private_state = "PRIVATE_STATE_TOKEN_V2"; inputs.expected_prior.value = "PRIVATE_STATE_TOKEN";|' \
+        flake.nix
+
+      # Preserve stderr on the terminal (so failure detail is visible
+      # in the build log) while also teeing it to a file.
+      nixops4 apply -v privateStateDeployment --show-trace 2> >(tee private-state-update.stderr >&2)
+
+      # The changed inputs have to take the update path, because the skip path
+      # would carry the private state without the provider ever seeing it.
+      # This is a debug log, which `-v` above turns on.
+      grep -F "Updating resource privateStateDeployment.echo" private-state-update.stderr
+
+      # The apply succeeding already proved that the fixture saw the correct
+      # prior state; this pins down the write side, that nixops4 persisted
+      # the private state the update returned.
+      nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump-v2.json
+      jq -e '.deployments.privateStateDeployment.resources.echo.private_state == "PRIVATE_STATE_TOKEN_V2"' \
+        private-state-dump-v2.json
+
+      # A provider clears its private state by answering `null`, which the
+      # protocol requires it to spell out. After that the record holds none.
+      sed -i \
+        -e 's|inputs.new_private_state = "PRIVATE_STATE_TOKEN_V2"; inputs.expected_prior.value = "PRIVATE_STATE_TOKEN";|inputs.expected_prior.value = "PRIVATE_STATE_TOKEN_V2";|' \
+        flake.nix
+
+      nixops4 apply -v privateStateDeployment --show-trace
+
+      nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump-v3.json
+      jq -e '.deployments.privateStateDeployment.resources.echo | has("private_state") | not' \
+        private-state-dump-v3.json
+
+      mv private-state-update.stderr $out/logs/private-state-update.stderr
+      rm -f private-state.json private-state-dump.json private-state-dump-v2.json \
+        private-state-dump-v3.json
+    )
+
+    h1 NESTED STATE RESOURCES
+    (
+      set -x
+      echo "=== Testing a state resource that is itself tracked ==="
+
+      # The apply has no assertion of its own: the provider checks on every
+      # state_read and state_event that it was handed its own private state.
+      nixops4 apply -v nestedStateDeployment --show-trace
+
+      test -f nested-state-outer.json
+      test -f nested-state-inner.json
+
+      # outerState must have tracked innerState as a resource.
+      nixops4 state dump nestedStateDeployment.outerState --show-trace > nested-state-outer-dump.json
+      jq -e '.deployments.nestedStateDeployment.resources.innerState.type == "stateful_state_file"' \
+        nested-state-outer-dump.json
+
+      # outerState must also record the private state that innerState wrote
+      # for itself.
+      jq -e '.deployments.nestedStateDeployment.resources.innerState.private_state == "STATE_PRIVATE_V1"' \
+        nested-state-outer-dump.json
+
+      # The memo declared innerState as its state, so its record is in innerState.
+      jq -e '.deployments.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
+        nested-state-inner.json
+
+      h2 "Re-apply with unchanged inputs"
+      # Unchanged inputs take the skip path, which has to carry the private
+      # state that was read back from outerState.
+      nixops4 apply -v nestedStateDeployment --show-trace
+
+      h2 "Read-only: state dump reads the nested state resource"
+      # `state dump` reaches innerState through RunState's read-only branch,
+      # which has to retrieve innerState's own private state from outerState
+      # rather than passing none.
+      nixops4 state dump nestedStateDeployment.innerState --show-trace > nested-state-dump.json
+      jq -e '.deployments.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
+        nested-state-dump.json
+
+      h2 "Destroy a resource that innerState tracks"
+      # Destroy opens innerState on a path of its own, so it too has to hand
+      # innerState the private state it last wrote.
+      nixops4 resource destroy nestedStateDeployment.disposable --show-trace
+
+      jq -e '.deployments.nestedStateDeployment.resources | has("disposable") | not' \
+        nested-state-inner.json
+
+      mv nested-state-dump.json $out/logs/nested-state-dump.json
+      rm -f nested-state-outer.json nested-state-inner.json nested-state-outer-dump.json
+    )
+
+    h1 "ERROR HANDLING: A STATE RESOURCE REFUSES THE EVENT"
+    (
+      set -x
+      # The resource is created and then cannot be recorded, which is the
+      # one case where NixOps4 has lost information the user needs.
+      (
+        set +e
+        nixops4 apply -v refusedStateEventDeployment --show-trace 2> refused-state-event.stderr
+        [[ $? != 0 ]]
+      )
+
+      grep -F "refusing the state event, as the deployment asked" refused-state-event.stderr || {
+        echo "ERROR: Expected the provider's refusal"
+        cat refused-state-event.stderr
+        exit 1
+      }
+
+      grep -F "DATA LOSS: Failed to save state update for resource 'refusedStateEventDeployment.thing' (type: memo)" refused-state-event.stderr || {
+        echo "ERROR: Expected the data-loss report to name the resource and its type"
+        cat refused-state-event.stderr
+        exit 1
+      }
+
+      mv refused-state-event.stderr $out/logs/refused-state-event.stderr
+      rm -f refused-state-outer.json refused-state-inner.json
+    )
+
+    h1 "RENAMING AN UNTRACKED FILE"
+    (
+      set -x
+      # A file's `name` is a mutable identity.
+      # In this test, the file is untracked, so there is no record
+      # of the old one to rename from, and the provider can only upsert.
+      # The new name is created and the old file is left behind.
+      # See "Changing a Declaration" in doc/manual/src/concept/resource.md.
+
+      nixops4 apply -v renameDeployment --show-trace
+      [[ "untracked" == "$(cat rename-stateless-before.txt)" ]]
+
+      echo '"rename-stateless-after.txt"' > rename-stateless-name.nix
+      nixops4 apply -v renameDeployment --show-trace
+
+      [[ "untracked" == "$(cat rename-stateless-after.txt)" ]]
+      # Orphaned rather than renamed. Not great, but expected.
+      [[ -f rename-stateless-before.txt ]]
+
+      rm -f rename-stateless-before.txt rename-stateless-after.txt
+    )
+
+    h1 "RENAMING A TRACKED FILE"
+    (
+      set -x
+      # The tracked case of "Changing a Declaration" in
+      # doc/manual/src/concept/resource.md: the state records the previous
+      # name, so the provider renames the file it made.
+
+      nixops4 apply -v renameTrackedDeployment --show-trace
+      [[ "tracked" == "$(cat rename-tracked-before.txt)" ]]
+
+      echo '"rename-tracked-after.txt"' > rename-tracked-name.nix
+      nixops4 apply -v renameTrackedDeployment --show-trace
+
+      [[ "tracked" == "$(cat rename-tracked-after.txt)" ]]
+      [[ ! -e rename-tracked-before.txt ]]
+
+      # The record follows the rename, which is what a later destroy goes by.
+      nixops4 state dump renameTrackedDeployment.state --show-trace > rename-tracked-dump.json
+      jq -e '.deployments.renameTrackedDeployment.resources.tracked.input_properties.name == "rename-tracked-after.txt"' \
+        rename-tracked-dump.json
+
+      nixops4 resource destroy renameTrackedDeployment.tracked --show-trace
+      [[ ! -e rename-tracked-after.txt ]]
+
+      nixops4 state dump renameTrackedDeployment.state --show-trace > rename-tracked-dump.json
+      jq -e '.deployments.renameTrackedDeployment.resources | has("tracked") | not' \
+        rename-tracked-dump.json
+
+      rm -f rename-tracked-state.json rename-tracked-dump.json
+    )
+
+    h2 "A tracked file that is gone is not made again"
+    (
+      set -x
+      # The record says this resource made the file, so an update does not
+      # treat its absence as a file to create.
+
+      echo '"rename-tracked-before.txt"' > rename-tracked-name.nix
+      nixops4 apply -v renameTrackedDeployment --show-trace
+      rm rename-tracked-before.txt
+
+      # Changed contents, so that an update is sent at all.
+      echo '"tracked again"' > rename-tracked-contents.nix
+      (
+        set +e
+        nixops4 apply -v renameTrackedDeployment --show-trace 2> tracked-gone-update.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+        set -e
+        grep -F "Could not update rename-tracked-before.txt, because it does not exist" tracked-gone-update.log
+      )
+      echo '"tracked"' > rename-tracked-contents.nix
+      [[ ! -e rename-tracked-before.txt ]]
+
+      mv tracked-gone-update.log $out/logs/tracked-file-gone-update.stderr
+      rm -f rename-tracked-state.json
+    )
+
+    h1 "A TRACKED STATE FILE FOLLOWS ITS NAME"
+    (
+      set -x
+      # `innerState` is a state file that is tracked by `outerState`, so its
+      # record says which name it had, and the records it holds move with it.
+
+      echo '"tracked-inner-state.json"' > tracked-inner-name.nix
+      nixops4 apply -v trackedStateFile --show-trace
+      [[ -f tracked-inner-state.json ]]
+      nixops4 state dump trackedStateFile.innerState --show-trace > tracked-dump.json
+      jq -e '.deployments.trackedStateFile.resources | has("thing")' tracked-dump.json
+
+      echo '"tracked-inner-moved.json"' > tracked-inner-name.nix
+      nixops4 apply -v trackedStateFile --show-trace
+
+      [[ ! -e tracked-inner-state.json ]]
+      [[ -f tracked-inner-moved.json ]]
+      # The records went with the file, rather than a new, empty state file
+      # saying `thing` was never applied.
+      nixops4 state dump trackedStateFile.innerState --show-trace > tracked-dump.json
+      jq -e '.deployments.trackedStateFile.resources | has("thing")' tracked-dump.json
+
+      # A file at the new name that nobody declared is not this resource's to
+      # replace.
+      echo somebody else > tracked-inner-busy.json
+      echo '"tracked-inner-busy.json"' > tracked-inner-name.nix
+      (
+        set +e
+        nixops4 apply -v trackedStateFile --show-trace 2> tracked-busy.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+        set -e
+        grep -F "Could not move tracked-inner-moved.json to tracked-inner-busy.json, because tracked-inner-busy.json already exists" tracked-busy.log
+      )
+      [[ "somebody else" == "$(cat tracked-inner-busy.json)" ]]
+      [[ -f tracked-inner-moved.json ]]
+
+      echo '"tracked-inner-state.json"' > tracked-inner-name.nix
+      mv tracked-busy.log $out/logs/tracked-state-file-busy.stderr
+      rm -f tracked-inner-moved.json tracked-inner-busy.json tracked-outer-state.json tracked-dump.json
+    )
+
+    h1 "A TRACKED STATE FILE IS NOT CREATED OVER A FILE THAT IS THERE"
+    (
+      set -x
+      # The create is about to record the file as this resource's, so a file
+      # already at that path is somebody else's.
+
+      echo theirs > tracked-taken-state.json
+      (
+        set +e
+        nixops4 apply -v trackedStateFileTaken --show-trace 2> taken.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+        set -e
+        grep -F "Could not create tracked-taken-state.json, because it already exists" taken.log
+      )
+      [[ "theirs" == "$(cat tracked-taken-state.json)" ]]
+
+      mv taken.log $out/logs/tracked-state-file-taken.stderr
+      rm -f tracked-taken-state.json taken-outer-state.json
+    )
+
+    h1 DESTROY
+
+    # Setup for the cases below, which do not yet bring up the deployment
+    # themselves.
+    (
+      set -x
+      nixops4 apply -v destroyDeployment --show-trace
+      test -f destroy-doomed.json
+      test -f destroy-scratch.txt
+    )
+
+    (
+      set -x
+      h2 "Destroy a tracked resource"
+      # The record lands in the state resource that `doomed` declared.
+      nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
+      jq -e '.deployments.destroyDeployment.resources | has("doomed")' destroy-dump.json
+
+      # `doomed` stores state itself, so the destroy has to say so.
+      nixops4 resource destroy destroyDeployment.doomed --yes-destroy-state --show-trace
+
+      [[ ! -e destroy-doomed.json ]]
+      nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
+      jq -e '.deployments.destroyDeployment.resources | has("doomed") | not' destroy-dump.json
+
+      h2 "Destroying it again names the state resource that has no record of it"
+      # A tracked resource is destroyed as its state records it, so once that
+      # record is gone the destroy has no account of it to work from.
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.doomed --yes-destroy-state \
+          --show-trace 2> destroy-again.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "Resource destroyDeployment.doomed has no live record in destroyDeployment.state to work from." destroy-again.log
+      mv destroy-again.log $out/logs/destroy-again.stderr
+    )
+
+    (
+      set -x
+      h2 "Destroy a resource with no declared state"
+      # `scratch` has no state resource, so destroy takes it as the
+      # deployment describes it.
+      nixops4 resource destroy destroyDeployment.scratch --show-trace
+      [[ ! -e destroy-scratch.txt ]]
+    )
+
+    (
+      set -x
+      # To be solved or mitigated with a read operation, where that could be supported.
+      h2 "An untracked resource whose input came from an untracked one cannot be destroyed"
+      # What the help text and the manual say about the untracked case: the
+      # declaration is all there is, and a resource that declares no state
+      # has no record for the destroy to read the output from.
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.statelessDependent --show-trace \
+          2> destroy-stateless-dependent.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      cat destroy-stateless-dependent.log
+      grep -F "Failed to get the inputs of destroyDeployment.statelessDependent" destroy-stateless-dependent.log
+      grep -F "the current command uses the deployment in read-only mode, so output destroyDeployment.statelessSource.stdout has to come from the state" destroy-stateless-dependent.log
+      grep -F "Resource destroyDeployment.statelessSource declares no state, so its outputs are not recorded" destroy-stateless-dependent.log
+      mv destroy-stateless-dependent.log "$out/logs/destroy-stateless-dependent.stderr"
+      test -f destroy-stateless-dependent.txt
+
+      rm -f destroy-stateless-dependent.txt
+    )
+
+    (
+      set -x
+      h2 "A tracked resource is destroyed without evaluating its inputs"
+      # The record holds the inputs, so a declaration that no longer
+      # evaluates does not stop the destroy.
+      [[ -f destroy-throwing-input.txt ]]
+      echo 'throw "boom-destroy-input"' > destroy-throwing-input.nix
+      nixops4 resource destroy destroyDeployment.throwingInput --show-trace
+      [[ ! -e destroy-throwing-input.txt ]]
+    )
+
+    (
+      set -x
+      h2 "An untracked resource whose input came from a recorded one is destroyed"
+      # `source` is applied and recorded, so a read-only command reads that
+      # output from the state rather than applying the resource.
+      test -f destroy-dependent-on-recorded.txt
+      grep -F from-the-source destroy-dependent-on-recorded.txt
+      nixops4 resource destroy destroyDeployment.dependentOnRecorded --show-trace
+      [[ ! -e destroy-dependent-on-recorded.txt ]]
+    )
+
+    (
+      set -x
+      h2 "Destroy a tracked resource whose input came from another resource"
+      # The record holds the inputs, so the destroy does not evaluate the
+      # declaration, which a read-only command could not: `contents` takes an
+      # output of `source`.
+      test -f destroy-dependent.txt
+      grep -F from-the-source destroy-dependent.txt
+      nixops4 resource destroy destroyDeployment.source --show-trace
+      nixops4 resource destroy destroyDeployment.dependent --show-trace
+      [[ ! -e destroy-dependent.txt ]]
+    )
+
+    (
+      set -x
+      h2 "A refused destroy leaves the resource in state"
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.stubborn --show-trace 2> destroy-refused.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "Failed to destroy resource destroyDeployment.stubborn" destroy-refused.log
+      grep -F "refusing to destroy: undestroyable by construction" destroy-refused.log
+      nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
+      jq -e '.deployments.destroyDeployment.resources | has("stubborn")' destroy-dump.json
+      mv destroy-refused.log $out/logs/destroy-refused.stderr
+    )
+
+    (
+      set -x
+      h2 "Destroy after the declared name changed"
+      # A tracked resource is destroyed as its state records it, so editing
+      # the declaration in between must not redirect the destroy at the new
+      # name. A resource with no state has nothing but the declaration to go
+      # on, so it can only do the opposite. Both are shown here.
+
+      [[ -f destroy-renamed-tracked-before.json ]]
+      [[ -f destroy-renamed-stateless-before.txt ]]
+
+      echo '"destroy-renamed-tracked-after.json"' > destroy-renamed-tracked-name.nix
+      echo '"destroy-renamed-stateless-after.txt"' > destroy-renamed-stateless-name.nix
+
+      # Make the newly declared names exist too, so that destroying the
+      # wrong one is visible rather than silently indistinguishable.
+      echo '{}' > destroy-renamed-tracked-after.json
+      echo renamed > destroy-renamed-stateless-after.txt
+
+      nixops4 resource destroy destroyDeployment.renamedTracked --yes-destroy-state \
+        --show-trace
+      [[ ! -e destroy-renamed-tracked-before.json ]]
+      [[ -f destroy-renamed-tracked-after.json ]]
+
+      nixops4 resource destroy destroyDeployment.renamedStateless --show-trace
+      [[ -f destroy-renamed-stateless-before.txt ]]
+      [[ ! -e destroy-renamed-stateless-after.txt ]]
+
+      rm -f destroy-renamed-tracked-after.json destroy-renamed-stateless-before.txt
+    )
+
+    (
+      set -x
+      h2 "Destroy after the declared type changed"
+      # A tracked resource is destroyed as its state records it, and the
+      # provider asked is the one the declaration names now, so a type that
+      # changed in between is refused rather than sent to a provider that
+      # never created the resource.
+      echo '"stateful_state_file"' > destroy-retyped-type.nix
+      (
+        set +e
+        # The declaration now names a type that stores state, so the flag
+        # is what gets the destroy as far as reading the state.
+        nixops4 resource destroy destroyDeployment.retyped --yes-destroy-state \
+          --show-trace 2> destroy-retyped.log
+        [[ $? != 0 ]]
+      )
+      grep -F "Resource type change is not supported: memo != stateful_state_file" \
+        destroy-retyped.log || { cat destroy-retyped.log; exit 1; }
+
+      # The record stays, so a corrected declaration can still destroy the
+      # resource.
+      nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
+      jq -e '.deployments.destroyDeployment.resources | has("retyped")' destroy-dump.json
+      mv destroy-retyped.log $out/logs/destroy-retyped.stderr
+    )
+
+    (
+      set -x
+      h2 "A state resource is not destroyed without the flag"
+      # Everything else is destroyed from what this file records, so a
+      # destroy of the deployment one resource at a time must not take it
+      # out on the way.
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.state --show-trace 2> destroy-state-left.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "Refusing to destroy destroyDeployment.state, which holds the records of other resources. Pass --yes-destroy-state to destroy it anyway." destroy-state-left.log
+      [[ -f destroy-state.json ]]
+      mv destroy-state-left.log $out/logs/destroy-state-left.stderr
+    )
+
+    (
+      set -x
+      h2 "With the flag the provider still refuses a state that records resources"
+      (
+        set +e
+        nixops4 resource destroy destroyDeployment.state --yes-destroy-state \
+          --show-trace 2> destroy-state-refused.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "it still records resources; destroy those first" destroy-state-refused.log
+      [[ -f destroy-state.json ]]
+      mv destroy-state-refused.log $out/logs/destroy-state-refused.stderr
+    )
+
+    # Cleanup for the cases above.
+    (
+      set -x
+      rm -f destroy-state.json destroy-dump.json
+    )
+
+    h1 "DESTROY: A FAILED RECORD REMOVAL IS RECOVERABLE"
+    (
+      set -x
+      # The unwritable state file stands in for any failing state write: no
+      # permission, a full disk, an unreachable store.
+      nixops4 apply -v unrecordableDeployment --show-trace
+      test -f unrecordable-thing.txt
+
+      h2 "The destroy says what is left"
+      chmod a-w unrecordable-state.json
+      (
+        set +e
+        nixops4 resource destroy unrecordableDeployment.thing --show-trace \
+          2> unrecordable.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      [[ ! -e unrecordable-thing.txt ]]
+      grep -F "Resource unrecordableDeployment.thing was destroyed, but this could not be recorded. You may run nixops4 resource destroy again to record its removal. Until the state is updated, nixops4 apply will incorrectly assume the resource is present the way it was before." unrecordable.log
+      grep -F "Failed to remove resource 'unrecordableDeployment.thing' from state" unrecordable.log
+      chmod u+w unrecordable-state.json
+      mv unrecordable.log "$out/logs/destroy-unrecordable.stderr"
+      nixops4 state dump unrecordableDeployment.state --show-trace > unrecordable-dump.json
+      jq -e '.deployments.unrecordableDeployment.resources | has("thing")' unrecordable-dump.json
+
+      h2 "An apply does not recreate the resource"
+      nixops4 apply -v unrecordableDeployment --show-trace
+      [[ ! -e unrecordable-thing.txt ]]
+
+      h2 "A second destroy clears the record"
+      nixops4 resource destroy unrecordableDeployment.thing --show-trace
+      nixops4 state dump unrecordableDeployment.state --show-trace > unrecordable-dump.json
+      jq -e '.deployments.unrecordableDeployment.resources | has("thing") | not' unrecordable-dump.json
+
+      rm -f unrecordable-state.json unrecordable-dump.json
+    )
+
+    h1 "READING A STATE RESOURCE THAT WAS NEVER APPLIED"
+    (
+      set -x
+      # innerState is tracked by outerState, which holds no record of it until
+      # it has been applied. Its declaration omits the outputs and the private
+      # state it wrote, so reading from that would be a guess, and this stops
+      # instead.
+
+      # The outer state file is untracked, so a read of it where the file is
+      # missing answers the empty state, which holds no record either. The
+      # separate deployment writes it, so that the record is the only thing
+      # the read is missing.
+      nixops4 apply -v unappliedStateSetup --show-trace
+      test -f unapplied-state-outer.json
+
+      (
+        set +e
+        nixops4 state dump unappliedStateDeployment.innerState --show-trace 2> unapplied-state.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      cat unapplied-state.log
+      grep -F "Resource unappliedStateDeployment.innerState has no live record in unappliedStateDeployment.outerState to work from." unapplied-state.log
+
+      # The error terminated `dump` before anything would be created.
+      [[ ! -e unapplied-state-inner.json ]]
+
+      mv unapplied-state.log $out/logs/unapplied-state.stderr
+      rm -f unapplied-state-outer.json
     )
 
     h1 STATE DUMP
@@ -683,9 +1408,23 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "Failed to dump state stored in nonExistent.path" state-dump-err.log
         grep "attribute.*nonExistent.*not found" state-dump-err.log
       )
+
+      h2 "Error: the root is not a resource"
+      (
+        set +e
+        nixops4 state dump "" --show-trace 2> state-dump-root-err.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "An empty path refers to the root deployment, not a resource; specify a state-providing resource, e.g. 'myDeployment.state'" state-dump-root-err.log
+      mv state-dump-root-err.log $out/logs/state-dump-root.stderr
 
       h2 "CLI help accuracy: argument mentions state-providing resource"
       nixops4 state dump --help > state-dump-help.txt
@@ -700,6 +1439,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         # Pin down the entire message so a refactor of the Err variant of
         # MembersListed/MemberLoaded surfaces here as well as at the type site.
         grep -Fx "nixops4 error: Cannot load 'structuralResourcesAttr.child.conditionalResource': blocked by structural dependency (depends on structuralResourcesAttr.selector.value)" state-dump-structural-err.log
@@ -716,6 +1456,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "is a composite (deployment), not an individual resource" state-dump-composite-err.log
         grep -F "state-providing resource" state-dump-composite-err.log
       )
@@ -731,6 +1472,7 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
+        set -e
         grep -F "could not be read as a state provider" state-dump-non-state-err.log
       )
 
@@ -743,7 +1485,9 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
-        grep -F "read-only mode" state-dump-dep-stateless-err.log
+        set -e
+        grep -F "the current command uses the deployment in read-only mode, so output stateDumpDepStateless.upstream.stdout has to come from the state" state-dump-dep-stateless-err.log
+        grep -F "Resource stateDumpDepStateless.upstream declares no state, so its outputs are not recorded" state-dump-dep-stateless-err.log
         grep -F "stateDumpDepStateless.upstream.stdout" state-dump-dep-stateless-err.log
       )
 
@@ -758,11 +1502,73 @@ runCommand "itest-nixops4-with-local"
           echo "FAIL: expected nonzero exit code" >&2
           exit 1
         fi
-        grep -F "read-only mode" state-dump-dep-stateful-err.log
+        set -e
+        grep -F "the current command uses the deployment in read-only mode, so output stateDumpDepStateful.upstream.value has to come from the state" state-dump-dep-stateful-err.log
+        # The state resource holds no state yet, so it holds no record of
+        # `upstream` either.
+        grep -F "Resource stateDumpDepStateful.upstream has no live record in stateDumpDepStateful.upstreamState to work from" state-dump-dep-stateful-err.log
         grep -F "stateDumpDepStateful.upstream.value" state-dump-dep-stateful-err.log
       )
 
       mv state-dump-dep-stateful-err.log $out/logs/state-dump-dep-stateful.stderr
+
+      h2 "State dump of a tracked state file whose file is gone"
+      # `innerState` is tracked by `outerState`, so it has a record saying it
+      # was created. NixOps reads that record, so it takes no state from the
+      # provider as a loss rather than as a state to create.
+      nixops4 apply -v trackedStateFile --show-trace
+      [[ -f tracked-outer-state.json ]]
+      [[ -f tracked-inner-state.json ]]
+      rm tracked-inner-state.json
+      (
+        set +e
+        nixops4 state dump trackedStateFile.innerState --show-trace > tracked-gone.json 2> tracked-gone-err.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code, got the state instead:" >&2
+          cat tracked-gone.json >&2
+          exit 1
+        fi
+        set -e
+        grep -F "'trackedStateFile.innerState' could not be read as a state provider" tracked-gone-err.log
+        grep -F "Tracked state resource trackedStateFile.innerState was created, and its provider holds no state for it now. Find out what became of it before NixOps goes on." tracked-gone-err.log
+      )
+
+      mv tracked-gone-err.log $out/logs/state-dump-tracked-state-file-gone.stderr
+
+      # The same loss stops an apply and a destroy, which print the message
+      # on its own: `state dump` is the one command that names the resource
+      # above it as well.
+      for command in "apply -v trackedStateFile" "resource destroy trackedStateFile.thing"; do
+        (
+          set +e
+          # shellcheck disable=SC2086
+          nixops4 $command --show-trace 2> tracked-gone-err.log
+          exit_code=$?
+          if [ "$exit_code" -eq 0 ]; then
+            echo "FAIL: expected nonzero exit code from $command" >&2
+            exit 1
+          fi
+          set -e
+          grep -F "Tracked state resource trackedStateFile.innerState was created, and its provider holds no state for it now." tracked-gone-err.log
+        )
+      done
+      [[ ! -e tracked-inner-state.json ]]
+
+      mv tracked-gone-err.log $out/logs/state-loss-destroy.stderr
+      rm -f tracked-gone.json tracked-outer-state.json
+
+      h2 "State dump of a resource named by a recorded output"
+      # Once `upstream` is applied, its output is in `upstreamState`, so the
+      # dump reads it from there rather than refusing to apply anything.
+      nixops4 apply -v stateDumpDepStateful --show-trace
+      nixops4 state dump stateDumpDepStateful.state --show-trace > state-dump-dep-stateful.json
+      # The file the recorded output names is this deployment's own state,
+      # which records `leaf`. `upstream-state.json`, the other state file
+      # here, records `upstream`, so this record is what tells them apart.
+      jq -e '.deployments.stateDumpDepStateful.resources.leaf.input_properties.initialize_with == "leaf-of-stateful"' state-dump-dep-stateful.json
+      jq -e '.deployments.stateDumpDepStateful.resources | has("upstream") | not' state-dump-dep-stateful.json
+      rm -f state-dump-dep-stateful.json state-name-from-stateful.json upstream-state.json
 
       # Clean up
       mv state-dump-err.log $out/logs/state-dump-nonexistent.stderr

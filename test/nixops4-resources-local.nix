@@ -32,11 +32,42 @@ runCommand "check-nixops4-resources-local"
       > out.json
     cat out.json
 
-    # check that out.json is the empty object
-    (set -x; jq -e '. == { }' out.json)
+    # check that no output properties were returned
+    (set -x; jq -e '. == { "outputProperties": { }, "privateState": null }' out.json)
 
     echo -n hi > expected
     (set -x; diff expected test.txt)
+
+    # A tracked file is renamed when its declared name changes, which is
+    # possible because the previous inputs say which file it was. The contents
+    # change in the same update, as they may in practice.
+
+    nixops4-resource-runner create \
+      --provider-exe nixops4-resources-local \
+      --type file \
+      --stateful \
+      --input-str name rename-src.txt \
+      --input-str contents hi \
+      > file_rename_create.json
+
+    # A mode that a newly written file cannot have, so that the destination
+    # can be told apart from one written from scratch.
+    chmod 700 rename-src.txt
+
+    nixops4-resource-runner update \
+      --provider-exe nixops4-resources-local \
+      --type file \
+      --inputs-json '{"name": "rename-dst.txt", "contents": "renamed"}' \
+      --previous-inputs-json '{"name": "rename-src.txt", "contents": "hi"}' \
+      --previous-outputs-json '{}' \
+      > file_rename.json
+    cat file_rename.json
+
+    (set -x; jq -e '. == { "outputProperties": { }, "privateState": null }' file_rename.json)
+    echo -n renamed > expected_renamed
+    (set -x; diff expected_renamed rename-dst.txt)
+    [[ ! -e rename-src.txt ]]
+    [[ "700" == "$(stat -c %a rename-dst.txt)" ]]
 
     # Test "exec" resource
 
@@ -48,7 +79,7 @@ runCommand "check-nixops4-resources-local"
       > out.json
     cat out.json
 
-    (set -x; jq -e '. == { "stdout": "hi there\n" }' out.json)
+    (set -x; jq -e '. == { "outputProperties": { "stdout": "hi there\n" }, "privateState": null }' out.json)
 
     # Exit code
 
@@ -75,7 +106,7 @@ runCommand "check-nixops4-resources-local"
       > memo_create.json
     cat memo_create.json
 
-    (set -x; jq -e '. == { "value": "hello world" }' memo_create.json)
+    (set -x; jq -e '. == { "outputProperties": { "value": "hello world" }, "privateState": null }' memo_create.json)
 
     # Test "memo" resource - update (should preserve original value)
 
@@ -88,7 +119,7 @@ runCommand "check-nixops4-resources-local"
       > memo_update.json
     cat memo_update.json
 
-    (set -x; jq -e '. == { "value": "hello world" }' memo_update.json)
+    (set -x; jq -e '. == { "outputProperties": { "value": "hello world" }, "privateState": null }' memo_update.json)
 
     # Test "exec" resource - update re-executes with new args
 
@@ -101,7 +132,7 @@ runCommand "check-nixops4-resources-local"
       > exec_update.json
     cat exec_update.json
 
-    (set -x; jq -e '. == { "stdout": "updated greeting\n" }' exec_update.json)
+    (set -x; jq -e '. == { "outputProperties": { "stdout": "updated greeting\n" }, "privateState": null }' exec_update.json)
 
     # Test "exec" resource - once=true create (stateful, executes normally)
 
@@ -115,7 +146,7 @@ runCommand "check-nixops4-resources-local"
       > exec_once_create.json
     cat exec_once_create.json
 
-    (set -x; jq -e '. == { "stdout": "once greeting\n" }' exec_once_create.json)
+    (set -x; jq -e '. == { "outputProperties": { "stdout": "once greeting\n" }, "privateState": null }' exec_once_create.json)
 
     # Test "exec" resource - once=true update (preserves original output)
 
@@ -128,7 +159,7 @@ runCommand "check-nixops4-resources-local"
       > exec_once_update.json
     cat exec_once_update.json
 
-    (set -x; jq -e '. == { "stdout": "once greeting\n" }' exec_once_update.json)
+    (set -x; jq -e '. == { "outputProperties": { "stdout": "once greeting\n" }, "privateState": null }' exec_once_update.json)
 
     # Test "exec" resource - once=true WITHOUT stateful must fail
 
@@ -148,21 +179,21 @@ runCommand "check-nixops4-resources-local"
     # stderr should contain the specific error
     grep -F "exec resource with once=true requires state (use isStateful)" exec_once_stateless_err.log
 
-    # Test that stateless resources bail on update
+    # An update that keeps the name writes the file where it is
 
-    (
-      set +e
-      nixops4-resource-runner update \
-        --provider-exe nixops4-resources-local \
-        --type file \
-        --inputs-json '{"name": "/tmp/test", "contents": "new"}' \
-        --previous-inputs-json '{"name": "/tmp/test", "contents": "old"}' \
-        --previous-outputs-json '{}' \
-        > file_update_out.json 2> file_update_err.log
-      [[ $? == 1 ]]
-    )
-    [[ ! -s file_update_out.json ]]
-    grep -F "Internal error: update called on stateless file resource" file_update_err.log
+    echo -n old > inplace.txt
+    nixops4-resource-runner update \
+      --provider-exe nixops4-resources-local \
+      --type file \
+      --inputs-json '{"name": "inplace.txt", "contents": "new"}' \
+      --previous-inputs-json '{"name": "inplace.txt", "contents": "old"}' \
+      --previous-outputs-json '{}' \
+      > file_inplace.json
+    cat file_inplace.json
+
+    (set -x; jq -e '. == { "outputProperties": { }, "privateState": null }' file_inplace.json)
+    echo -n new > expected_new
+    (set -x; diff expected_new inplace.txt)
 
     # Test that memo resource bails when created statelessly
 
@@ -178,6 +209,30 @@ runCommand "check-nixops4-resources-local"
     [[ ! -s memo_stateless_out.json ]]
     grep -F "memo resources require state (isStateful must be true)" memo_stateless_err.log
 
+    # Test "file" resource - a tracked create whose write fails removes the
+    # empty file it made, so that a retry does not find the path taken.
+    # A file size limit of zero makes the write fail. Without the trap, the
+    # signal kills the provider instead, and the create reports that.
+
+    # The limit applies to the subshell and what it starts, so the log is
+    # written through a pipe by a process outside it.
+    (
+      trap "" XFSZ
+      ulimit -f 0
+      set +e
+      nixops4-resource-runner create \
+        --provider-exe nixops4-resources-local \
+        --type file \
+        --stateful \
+        --input-str name limited.txt \
+        --input-str contents hi
+      echo "rc=$?"
+    ) 2>&1 | tee file_limited.log
+    grep -F "Could not write limited.txt" file_limited.log
+    grep -F "File too large (os error 27)" file_limited.log
+    grep -Fx "rc=1" file_limited.log
+    [[ ! -e limited.txt ]]
+
     # Test "state_file" resource - create new state file
 
     nixops4-resource-runner create \
@@ -187,7 +242,7 @@ runCommand "check-nixops4-resources-local"
       > state_create.json
     cat state_create.json
 
-    (set -x; jq -e '. == { }' state_create.json)
+    (set -x; jq -e '. == { "outputProperties": { }, "privateState": null }' state_create.json)
 
     # Verify the state file was created with initial state
 
@@ -224,8 +279,8 @@ runCommand "check-nixops4-resources-local"
           "path": "/resources/myfile",
           "value": {
             "type": "file",
-            "inputProperties": {"name": "test.txt", "contents": "hello"},
-            "outputProperties": {"inode": 123}
+            "input_properties": {"name": "test.txt", "contents": "hello"},
+            "output_properties": {"inode": 123}
           }
         }
       ]'
@@ -241,9 +296,9 @@ runCommand "check-nixops4-resources-local"
     cat state_read_after_add.json
 
     (set -x; jq -e '.resources.myfile.type == "file"' state_read_after_add.json)
-    (set -x; jq -e '.resources.myfile.inputProperties.name == "test.txt"' state_read_after_add.json)
-    (set -x; jq -e '.resources.myfile.inputProperties.contents == "hello"' state_read_after_add.json)
-    (set -x; jq -e '.resources.myfile.outputProperties == {"inode": 123}' state_read_after_add.json)
+    (set -x; jq -e '.resources.myfile.input_properties.name == "test.txt"' state_read_after_add.json)
+    (set -x; jq -e '.resources.myfile.input_properties.contents == "hello"' state_read_after_add.json)
+    (set -x; jq -e '.resources.myfile.output_properties == {"inode": 123}' state_read_after_add.json)
 
     # Test state_event - modify the resource
 
@@ -257,7 +312,7 @@ runCommand "check-nixops4-resources-local"
       --patch-json '[
         {
           "op": "replace",
-          "path": "/resources/myfile/inputProperties/contents",
+          "path": "/resources/myfile/input_properties/contents",
           "value": "modified content"
         }
       ]'
@@ -272,8 +327,8 @@ runCommand "check-nixops4-resources-local"
       > state_read_after_modify.json
     cat state_read_after_modify.json
 
-    (set -x; jq -e '.resources.myfile.inputProperties.contents == "modified content"' state_read_after_modify.json)
-    (set -x; jq -e '.resources.myfile.outputProperties == {"inode": 123}' state_read_after_add.json)
+    (set -x; jq -e '.resources.myfile.input_properties.contents == "modified content"' state_read_after_modify.json)
+    (set -x; jq -e '.resources.myfile.output_properties == {"inode": 123}' state_read_after_add.json)
 
     # Test state_event - remove the resource
 
@@ -315,7 +370,7 @@ runCommand "check-nixops4-resources-local"
       > state_create_existing.json
     cat state_create_existing.json
 
-    (set -x; jq -e '. == { }' state_create_existing.json)
+    (set -x; jq -e '. == { "outputProperties": { }, "privateState": null }' state_create_existing.json)
 
     # Verify the existing file was not modified
     (set -x; diff test-state.json test-state-backup.json)
@@ -331,6 +386,63 @@ runCommand "check-nixops4-resources-local"
 
     [[ -f "new-state.json" ]]
 
+    # Test "state_file" resource - update moves the file to the new name
+
+    nixops4-resource-runner create \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --input-str name "move-state.json" \
+      > state_create_to_move.json
+
+    nixops4-resource-runner update \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --inputs-json '{"name": "moved-state.json"}' \
+      --previous-inputs-json '{"name": "move-state.json"}' \
+      --previous-outputs-json '{}' \
+      > state_update_move.json
+    cat state_update_move.json
+
+    (set -x; jq -e '. == { "outputProperties": { }, "privateState": null }' state_update_move.json)
+    [[ ! -e "move-state.json" ]]
+    [[ -f "moved-state.json" ]]
+
+    # Test "state_file" resource - update onto a taken name is refused
+
+    echo "someone else" > taken-state.json
+    (
+      set +e
+      nixops4-resource-runner update \
+        --provider-exe nixops4-resources-local \
+        --type state_file \
+        --inputs-json '{"name": "taken-state.json"}' \
+        --previous-inputs-json '{"name": "moved-state.json"}' \
+        --previous-outputs-json '{}' \
+        > state_update_taken.json 2> state_update_taken_err.log
+      [[ $? == 1 ]]
+    )
+    cat state_update_taken_err.log
+    grep -F "Could not move moved-state.json to taken-state.json, because taken-state.json already exists" state_update_taken_err.log
+    [[ -f "moved-state.json" ]]
+    (set -x; grep -F "someone else" taken-state.json)
+
+    # Test "state_file" resource - update of a file that is not there
+
+    (
+      set +e
+      nixops4-resource-runner update \
+        --provider-exe nixops4-resources-local \
+        --type state_file \
+        --inputs-json '{"name": "gone-state-new.json"}' \
+        --previous-inputs-json '{"name": "gone-state.json"}' \
+        --previous-outputs-json '{}' \
+        > state_update_gone.json 2> state_update_gone_err.log
+      [[ $? == 1 ]]
+    )
+    cat state_update_gone_err.log
+    grep -F "Could not move gone-state.json to gone-state-new.json: gone-state.json does not exist" state_update_gone_err.log
+    [[ ! -e "gone-state-new.json" ]]
+
     # Test invalid state file handling
 
     echo "invalid json" > invalid-state.json
@@ -345,6 +457,148 @@ runCommand "check-nixops4-resources-local"
     )
     [[ ! -s state_invalid_out.json ]]
     grep -F "State file invalid" state_invalid_err.log
+
+    # Test reading a state file that does not exist: the answer is no state,
+    # and the read does not create the file.
+
+    nixops4-resource-runner state-read \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --inputs-json '{"name": "absent-state.json"}' \
+      --outputs-json '{}' \
+      > state_absent_out.json
+    # No state at all, which is not the same answer as an empty state. What
+    # that means for the deployment is for NixOps to say, which knows whether
+    # this state resource has a record of its own.
+    (set -x; jq -e '. == null' state_absent_out.json)
+    [[ ! -e "absent-state.json" ]]
+
+    # Test "file" destroy - removes the file, and an absent file is success
+
+    [[ -f test.txt ]]
+    nixops4-resource-runner destroy \
+      --provider-exe nixops4-resources-local \
+      --type file \
+      --inputs-json '{"name": "test.txt", "contents": "hi"}' \
+      --outputs-json '{}'
+    [[ ! -e test.txt ]]
+
+    nixops4-resource-runner destroy \
+      --provider-exe nixops4-resources-local \
+      --type file \
+      --inputs-json '{"name": "test.txt", "contents": "hi"}' \
+      --outputs-json '{}'
+
+    # Test "state_file" destroy - refused while it still records resources
+
+    nixops4-resource-runner state-event \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --inputs-json '{"name": "new-state.json"}' \
+      --outputs-json '{}' \
+      --event "create" \
+      --nixops-version "4.0.0-test" \
+      --patch-json '[
+        {
+          "op": "add",
+          "path": "/resources/blocker",
+          "value": {
+            "type": "file",
+            "input_properties": {"name": "blocker.txt", "contents": "x"},
+            "output_properties": {}
+          }
+        }
+      ]'
+
+    (
+      set +e
+      nixops4-resource-runner destroy \
+        --provider-exe nixops4-resources-local \
+        --type state_file \
+        --inputs-json '{"name": "new-state.json"}' \
+        --outputs-json '{}' \
+        > state_destroy_out.json 2> state_destroy_err.log
+      [[ $? == 1 ]]
+    )
+    grep -F "Refusing to destroy state file new-state.json: it still records resources; destroy those first" \
+      state_destroy_err.log
+    [[ -f new-state.json ]]
+
+    # ... and succeeds once it records none
+
+    nixops4-resource-runner state-event \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --inputs-json '{"name": "new-state.json"}' \
+      --outputs-json '{}' \
+      --event "destroy" \
+      --nixops-version "4.0.0-test" \
+      --patch-json '[
+        {
+          "op": "remove",
+          "path": "/resources/blocker"
+        }
+      ]'
+
+    nixops4-resource-runner destroy \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --inputs-json '{"name": "new-state.json"}' \
+      --outputs-json '{}'
+    [[ ! -e new-state.json ]]
+
+    # A state document whose shape it cannot read is refused as well, so that
+    # a resource the file may record is not orphaned by deleting it.
+    nixops4-resource-runner create \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --inputs-json '{"name": "malformed-state.json"}'
+
+    nixops4-resource-runner state-event \
+      --provider-exe nixops4-resources-local \
+      --type state_file \
+      --inputs-json '{"name": "malformed-state.json"}' \
+      --outputs-json '{}' \
+      --event "update" \
+      --nixops-version "4.0.0-test" \
+      --patch-json '[
+        {
+          "op": "replace",
+          "path": "",
+          "value": []
+        }
+      ]'
+
+    (
+      set +e
+      nixops4-resource-runner destroy \
+        --provider-exe nixops4-resources-local \
+        --type state_file \
+        --inputs-json '{"name": "malformed-state.json"}' \
+        --outputs-json '{}' \
+        2> malformed_destroy_err.log
+      [[ $? == 1 ]]
+    )
+    grep -F "Refusing to destroy state file malformed-state.json: cannot tell whether it still records resources" malformed_destroy_err.log
+    grep -F "its state is not an object" malformed_destroy_err.log
+    [[ -f malformed-state.json ]]
+
+    # Test reading a state file whose directory does not exist: the read
+    # reports it, rather than leaving it for the create.
+
+    (
+      set +e
+      nixops4-resource-runner state-read \
+        --provider-exe nixops4-resources-local \
+        --type state_file \
+        --inputs-json '{"name": "nodir/absent-state.json"}' \
+        --outputs-json '{}' \
+        > state_nodir_out.json 2> state_nodir_err.log
+      [[ $? == 1 ]]
+      set -e
+      [[ ! -s state_nodir_out.json ]]
+      grep -F "Could not read state file nodir/absent-state.json, because the directory nodir does not exist" state_nodir_err.log
+    )
 
     echo "All state persistence tests passed!"
 

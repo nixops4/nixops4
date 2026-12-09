@@ -74,6 +74,18 @@ A NixOS VM test can be run on a macOS host, but it will not test the provider on
 
 The [`nixops4-resource-runner`] tool provides a simple way to test resource providers by invoking all provider operations directly. See the [resource provider interface](./interface.md) for details about the protocol.
 
+`create` and `update` print the provider's response, so that every part of it can be inspected:
+
+```json
+{
+  "outputProperties": {},
+  "privateState": "ECHO_V1"
+}
+```
+
+`privateState` is `null` when the resource has none, which is what a provider must answer to say so.
+You may hand a value to the provider with `--previous-private-state-json` on `update`, or with `--private-state-json` on `destroy`, `state-read` and `state-event`.
+
 ### Example: Testing a stateless resource
 
 ```bash
@@ -108,6 +120,18 @@ nixops4-resource-runner update \
 The `--stateful` flag indicates that state persistence will be provided to the resource. Resources that require state must fail if this flag is not set.
 
 See [`nixops4-resource-runner create`](../cli/nixops4-resource-runner.md#nixops4-resource-runner-create) and [`nixops4-resource-runner update`](../cli/nixops4-resource-runner.md#nixops4-resource-runner-update).
+
+### Example: Destroying a resource
+
+```bash
+nixops4-resource-runner destroy \
+  --provider-exe nixops4-resources-local \
+  --type file \
+  --inputs-json '{"name": "test.txt", "contents": "Hello, world!"}' \
+  --outputs-json '{}'
+```
+
+See [`nixops4-resource-runner destroy`](../cli/nixops4-resource-runner.md#nixops4-resource-runner-destroy).
 
 ### Example: Testing state resources
 

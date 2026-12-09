@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 use chrono::Utc;
 use serde_json::{de::IoRead, Deserializer, StreamDeserializer};
 use std::{
@@ -11,7 +11,6 @@ use std::{
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct StateEvent {
-    pub index: u64,
     pub meta: StateEventMeta,
     pub patch: json_patch::Patch,
     // #[serde(flatten)]
@@ -36,12 +35,7 @@ impl<'a, R: io::Read> StateEventStream<'a, R> {
         let deserializer = Deserializer::from_reader(reader);
         let mut iter = deserializer.into_iter();
         let first_event = match iter.next() {
-            Some(Ok(ev @ StateEvent { index, .. })) => {
-                if index != 0 {
-                    bail!("Expected initial state event with index 0, got {}", index);
-                }
-                ev
-            }
+            Some(Ok(ev)) => ev,
             Some(Err(e)) => bail!(
                 "State file invalid: error parsing initial state event: {}",
                 e
@@ -124,11 +118,15 @@ pub struct StateHandle {
 }
 impl StateHandle {
     pub fn open<P: AsRef<Path>>(name: P, create_new: bool) -> Result<StateHandle> {
+        let name = name.as_ref();
         let file = OpenOptions::new()
             .read(true)
             .append(true)
             .create_new(create_new)
-            .open(name)?;
+            .open(name)
+            // The error from the system says what went wrong and not which
+            // file it was about.
+            .with_context(|| format!("Could not open state file {}", name.display()))?;
         let file = Arc::new(file);
         let locking = fd_lock::RwLock::new(file.clone());
         let mut handle = StateHandle {
@@ -145,7 +143,6 @@ impl StateHandle {
         let now = Utc::now();
         let iso_datetime = now.to_rfc3339();
         StateEvent {
-            index: 0,
             meta: StateEventMeta {
                 time: iso_datetime,
                 other_fields: serde_json::json!({}),
@@ -153,11 +150,7 @@ impl StateHandle {
             patch: json_patch::Patch(vec![json_patch::PatchOperation::Add(
                 json_patch::AddOperation {
                     path: "".parse().expect("empty path"),
-                    value: serde_json::json!({
-                        "_type": "nixopsState",
-                        "resources": {},
-                        "deployments": {},
-                    }),
+                    value: nixops4_resource::state::empty_state(),
                 },
             )]),
         }
@@ -238,7 +231,6 @@ mod tests {
 
     const BASIC_EXAMPLE: &str = r#"
     {
-        "index": 0,
         "meta": {"time":"2019-03-04T07:40:00Z"},
         "patch": [
             {
@@ -249,7 +241,6 @@ mod tests {
         ]
     }
     {
-        "index": 1,
         "meta": {"time":"2019-03-04T07:41:00Z"},
         "patch": [
             {
@@ -272,7 +263,6 @@ mod tests {
         let stream = StateEventStream::open_from_reader(BASIC_EXAMPLE.as_bytes()).unwrap();
         let events: Vec<_> = stream.collect();
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0].as_ref().unwrap().index, 0);
         assert_eq!(
             events[0].as_ref().unwrap().meta.time,
             "2019-03-04T07:40:00Z"
@@ -303,22 +293,8 @@ mod tests {
     }
 
     #[test]
-    fn test_open_state_stream_invalid_index() {
-        let input = r#"{"index":1,"meta":{"time":"2019-06-04T07:40:00Z"},"patch":[]}"#;
-        let stream = StateEventStream::open_from_reader(input.as_bytes());
-        assert!(stream.is_err());
-    }
-
-    #[test]
-    fn test_open_state_stream_no_index() {
-        let input = r#"{"meta":{"time":"2019-06-04T07:40:00Z"},"patch":[]}"#;
-        let stream = StateEventStream::open_from_reader(input.as_bytes());
-        assert!(stream.is_err());
-    }
-
-    #[test]
     fn test_open_state_stream_invalid_json() {
-        let input = r#"{"index":0,"meta":{"time":"2019-06-04T07:40:00Z"},"patch":[]"#;
+        let input = r#"{"meta":{"time":"2019-06-04T07:40:00Z"},"patch":[]"#;
         let stream = StateEventStream::open_from_reader(input.as_bytes());
         assert!(stream.is_err());
     }
@@ -339,21 +315,21 @@ mod tests {
 
     #[test]
     fn test_open_state_stream_no_patch() {
-        let input = r#"{"index":0,"meta":{"time":"2019-06-04T07:40:00Z"}}"#;
+        let input = r#"{"meta":{"time":"2019-06-04T07:40:00Z"}}"#;
         let stream = StateEventStream::open_from_reader(input.as_bytes());
         assert!(stream.is_err());
     }
 
     #[test]
     fn test_open_state_stream_invalid_patch() {
-        let input = r#"{"index":0,"patch":[{}]}"#;
+        let input = r#"{"patch":[{}]}"#;
         let stream = StateEventStream::open_from_reader(input.as_bytes());
         assert!(stream.is_err());
     }
 
     #[test]
     fn test_invalid_second_1() {
-        let input = r#"{"index":0,"meta":{"time":"2019-06-04T07:40:00Z"},"patch":[]}
+        let input = r#"{"meta":{"time":"2019-06-04T07:40:00Z"},"patch":[]}
 {"meta":{"time":"2019-06-04T07:40:00Z"}}"#;
         let stream = StateEventStream::open_from_reader(input.as_bytes()).unwrap();
         let vec: Vec<Result<StateEvent>> = stream.collect();
@@ -362,7 +338,7 @@ mod tests {
 
     #[test]
     fn test_invalid_second_2() {
-        let input = r#"{"index":0,"meta":{"time":"2019-06-04T07:40:00Z"},"patch":[]}
+        let input = r#"{"meta":{"time":"2019-06-04T07:40:00Z"},"patch":[]}
 {"#;
         let stream = StateEventStream::open_from_reader(input.as_bytes()).unwrap();
         let vec: Vec<Result<StateEvent>> = stream.collect();
@@ -384,7 +360,6 @@ mod tests {
         let mut state = StateHandle::open(&path, true).unwrap();
         state
             .append(&[&StateEvent {
-                index: 0,
                 meta: StateEventMeta {
                     time: "2019-03-04T07:40:00Z".to_owned(),
                     other_fields: serde_json::json!({}),
@@ -403,7 +378,6 @@ mod tests {
             .unwrap();
         state
             .append(&[&StateEvent {
-                index: 1,
                 meta: StateEventMeta {
                     time: "2019-03-04T07:41:00Z".to_owned(),
                     other_fields: serde_json::json!({}),
@@ -439,7 +413,6 @@ mod tests {
 
         state2
             .append(&[&StateEvent {
-                index: 1,
                 meta: StateEventMeta {
                     time: "2019-03-04T07:41:00Z".to_owned(),
                     other_fields: serde_json::json!({}),
@@ -461,7 +434,6 @@ mod tests {
 
         state
             .append(&[&StateEvent {
-                index: 1,
                 meta: StateEventMeta {
                     time: "2019-03-04T07:41:00Z".to_owned(),
                     other_fields: serde_json::json!({}),

@@ -28,6 +28,7 @@ in
     resourceType = config.type.type;
     outputsSkeleton = config.type.outputsSkeleton;
     requireState = config.type.requireState;
+    providesState = config.type.providesState;
     inputs =
       { ... }:
       {

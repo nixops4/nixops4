@@ -73,6 +73,23 @@ pub struct ResourceState {
     pub input_properties: serde_json::Map<String, serde_json::Value>,
     /// The output properties of the resource
     pub output_properties: serde_json::Map<String, serde_json::Value>,
+    /// Provider-owned private state that NixOps4 stores opaquely
+    /// between operations. Absent when the provider has not written
+    /// any. NixOps4 does not inspect it; the provider parses its own
+    /// format on the way back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_state: Option<serde_json::Value>,
+}
+
+impl ResourceState {
+    pub fn to_extant_resource(&self) -> ExtantResource {
+        ExtantResource {
+            type_: v0::ResourceType(self.type_.clone()),
+            input_properties: v0::InputProperties(self.input_properties.clone()),
+            output_properties: Some(v0::OutputProperties(self.output_properties.clone())),
+            private_state: self.private_state.clone().into(),
+        }
+    }
 }
 
 pub struct StateHandle {
@@ -85,17 +102,28 @@ impl StateHandle {
     pub async fn open(
         provider_info: &ResourceProviderInfo,
         resource: &ExtantResource,
+        resource_path: &ComponentPath,
     ) -> Result<Arc<StateHandle>> {
-        let provider_argv = provider::parse_provider(&provider_info.provider)?;
-        // Run the provider
-        let mut provider =
-            ResourceProviderClient::new(nixops4_resource_runner::ResourceProviderConfig {
-                provider_executable: provider_argv.executable,
-                provider_args: provider_argv.args,
-            })
-            .await?;
+        let mut provider = provider::start_provider(provider_info).await?;
 
         let state = provider.state_read(resource.clone()).await?;
+        // A state resource that declares state of its own has a record saying
+        // it was created, so a state that is not there is a loss. One that
+        // does not may be read before anything created it, and the state it
+        // will hold is empty.
+        let state = match state {
+            Some(state) => state,
+            None if provider_info.state.is_some() => {
+                // Not created again: the records of everything in it are
+                // what is gone, and a new, empty state would say those
+                // resources were never applied.
+                anyhow::bail!(
+                    "Tracked state resource {} was created, and its provider holds no state for it now. Find out what became of it before NixOps goes on.",
+                    resource_path
+                )
+            }
+            None => serde_json::from_value(nixops4_resource::state::empty_state())?,
+        };
         // Awkwardly construct a JSON object from the BTreeMap
         let state = serde_json::to_value(&state)
             .map_err(|e| anyhow::anyhow!("Failed to serialize state: {}", e))?;
@@ -109,12 +137,32 @@ impl StateHandle {
         }))
     }
 
-    pub async fn resource_event(
+    /// Get the `ResourceState` that this state resource has for `resource_path`,
+    /// or `None` when it holds no live record of it.
+    pub async fn recorded(&self, resource_path: &ComponentPath) -> Option<ResourceState> {
+        self.current
+            .lock()
+            .await
+            .deployment
+            .get_resource(resource_path)
+            .cloned()
+    }
+
+    /// Change the recorded deployment state, and adopt the change only when
+    /// the state provider has accepted it.
+    ///
+    /// `mutate` edits a copy, and the difference between the copy and the
+    /// original gets sent.
+    /// Memory is updated after the provider succeeds.
+    /// Otherwise, the change is not applied in memory either.
+    ///
+    /// `describe` formats the failure (using the number of changed fields),
+    /// so that callers can describe the failure in understandable terms.
+    async fn commit_state_change(
         &self,
-        resource_path: &ComponentPath,
         event: &str,
-        _past_resource: Option<&ResourceState>,
-        current_resource: &ResourceState,
+        mutate: impl FnOnce(&mut serde_json::Value) -> Result<()>,
+        describe: impl FnOnce(usize) -> String,
     ) -> Result<()> {
         // Use whole-state diff approach for reliability
         let mut current_state = self.current.lock().await;
@@ -123,9 +171,8 @@ impl StateHandle {
         let old_state = serde_json::to_value(&current_state.deployment)
             .with_context(|| "Failed to serialize current deployment state")?;
 
-        // Create new state with the resource updated
         let mut new_state = old_state.clone();
-        update_resource_in_deployment_state(&mut new_state, resource_path, current_resource)?;
+        mutate(&mut new_state)?;
 
         // TODO: this is expensive for large states, O(n^2)
         let patch = json_patch::diff(&old_state, &new_state);
@@ -148,14 +195,7 @@ impl StateHandle {
             .await
             .state_event(event)
             .await
-            .with_context(|| {
-                // TODO: In the future, we could log specific attribute paths that changed (without values)
-                // to help with debugging while maintaining security. E.g. "resource.input_properties.password changed"
-                format!(
-                    "Failed to update state for resource '{}' (type: {}) - {} field(s) changed",
-                    resource_path, current_resource.type_, patch_count
-                )
-            })?;
+            .with_context(|| describe(patch_count))?;
 
         // Update current state after successful patch application
         let new_deployment_state: DeploymentState = serde_json::from_value(new_state)
@@ -163,6 +203,45 @@ impl StateHandle {
         current_state.deployment = new_deployment_state;
 
         Ok(())
+    }
+
+    /// Send `event` for `current_resource` to the state provider, and update
+    /// the state held here once the provider has accepted it.
+    pub async fn record_resource_event(
+        &self,
+        resource_path: &ComponentPath,
+        event: &str,
+        _past_resource: Option<&ResourceState>,
+        current_resource: &ResourceState,
+    ) -> Result<()> {
+        self.commit_state_change(
+            event,
+            |state| update_resource_in_deployment_state(state, resource_path, current_resource),
+            |patch_count| {
+                // TODO: In the future, we could log specific attribute paths that changed (without values)
+                // to help with debugging while maintaining security. E.g. "resource.input_properties.password changed"
+                format!(
+                    "DATA LOSS: Failed to save state update for resource '{}' (type: {}) - {} field(s) changed",
+                    resource_path, current_resource.type_, patch_count
+                )
+            },
+        )
+        .await
+    }
+    /// Send a destroy event to the state provider, and drop the resource from
+    /// the state held here once the provider has accepted it.
+    pub async fn record_resource_destroy_event(&self, resource_path: &ComponentPath) -> Result<()> {
+        self.commit_state_change(
+            "destroy",
+            |state| remove_resource_from_deployment_state(state, resource_path),
+            |patch_count| {
+                format!(
+                    "Failed to remove resource '{}' from state - {} field(s) changed",
+                    resource_path, patch_count
+                )
+            },
+        )
+        .await
     }
 
     pub async fn close(self: Arc<Self>) -> Result<()> {
@@ -228,6 +307,50 @@ fn update_resource_in_deployment_state(
     Ok(())
 }
 
+/// Remove a resource from a complete deployment state JSON structure.
+/// This modifies the deployment state JSON in-place to remove the resource at the given path.
+fn remove_resource_from_deployment_state(
+    deployment_state: &mut serde_json::Value,
+    resource_path: &ComponentPath,
+) -> Result<()> {
+    let path_parts = &resource_path.0;
+    if path_parts.is_empty() {
+        bail!("Empty resource path");
+    }
+
+    // Navigate to the correct deployment
+    let mut current = &mut *deployment_state;
+    for deployment_name in &path_parts[..path_parts.len() - 1] {
+        current = current
+            .get_mut("deployments")
+            .and_then(|d| d.get_mut(deployment_name))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Deployment '{}' not found in state while removing resource {}",
+                    deployment_name,
+                    resource_path
+                )
+            })?;
+    }
+
+    let resource_name = &path_parts[path_parts.len() - 1];
+    let resources = current
+        .get_mut("resources")
+        .and_then(|r| r.as_object_mut())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "No resources object found in state while removing resource {}",
+                resource_path
+            )
+        })?;
+
+    if resources.remove(resource_name).is_none() {
+        bail!("Resource '{}' not found in state", resource_path);
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +368,7 @@ mod tests {
             type_: "test".to_string(),
             input_properties: serde_json::Map::new(),
             output_properties: serde_json::Map::new(),
+            private_state: None,
         };
 
         update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
@@ -265,6 +389,7 @@ mod tests {
             type_: "test".to_string(),
             input_properties: serde_json::Map::new(),
             output_properties: serde_json::Map::new(),
+            private_state: None,
         };
 
         update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
@@ -313,6 +438,7 @@ mod tests {
             type_: "new".to_string(),
             input_properties: serde_json::Map::new(),
             output_properties: serde_json::Map::new(),
+            private_state: None,
         };
 
         update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
@@ -369,6 +495,7 @@ mod tests {
             type_: "deep_new".to_string(),
             input_properties: serde_json::Map::new(),
             output_properties: serde_json::Map::new(),
+            private_state: None,
         };
 
         update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
@@ -417,6 +544,7 @@ mod tests {
             type_: "brand_new".to_string(),
             input_properties: serde_json::Map::new(),
             output_properties: serde_json::Map::new(),
+            private_state: None,
         };
 
         update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
@@ -468,6 +596,7 @@ mod tests {
                 map
             },
             output_properties: serde_json::Map::new(),
+            private_state: None,
         };
 
         update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
@@ -489,5 +618,120 @@ mod tests {
             }
         });
         assert_eq!(state, expected);
+    }
+
+    #[test]
+    fn test_remove_resource_root() {
+        let mut state = serde_json::json!({
+            "resources": {
+                "myresource": {"type": "test", "input_properties": {}, "output_properties": {}},
+                "other": {"type": "other"}
+            }
+        });
+
+        let resource_path = ComponentPath(vec!["myresource".to_string()]);
+        remove_resource_from_deployment_state(&mut state, &resource_path).unwrap();
+
+        let expected = serde_json::json!({
+            "resources": {
+                "other": {"type": "other"}
+            }
+        });
+        assert_eq!(state, expected);
+    }
+
+    #[test]
+    fn test_remove_resource_nested() {
+        let mut state = serde_json::json!({
+            "resources": {
+                "target": {"type": "root"}
+            },
+            "deployments": {
+                "deploy1": {
+                    "resources": {
+                        "target": {"type": "test"},
+                        "sibling": {"type": "sibling"}
+                    }
+                },
+                "deploy2": {
+                    "resources": {
+                        "target": {"type": "other-deployment"}
+                    }
+                }
+            }
+        });
+
+        let resource_path = ComponentPath(vec!["deploy1".to_string(), "target".to_string()]);
+        remove_resource_from_deployment_state(&mut state, &resource_path).unwrap();
+
+        let expected = serde_json::json!({
+            "resources": {
+                "target": {"type": "root"}
+            },
+            "deployments": {
+                "deploy1": {
+                    "resources": {
+                        "sibling": {"type": "sibling"}
+                    }
+                },
+                "deploy2": {
+                    "resources": {
+                        "target": {"type": "other-deployment"}
+                    }
+                }
+            }
+        });
+        assert_eq!(state, expected);
+    }
+
+    #[test]
+    fn test_remove_resource_not_found() {
+        let mut state = serde_json::json!({
+            "resources": {}
+        });
+
+        let resource_path = ComponentPath(vec!["nonexistent".to_string()]);
+        let result = remove_resource_from_deployment_state(&mut state, &resource_path);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Resource 'nonexistent' not found in state"
+        );
+    }
+
+    #[test]
+    fn test_remove_resource_empty_path() {
+        let mut state = serde_json::json!({ "resources": {} });
+
+        let result = remove_resource_from_deployment_state(&mut state, &ComponentPath(vec![]));
+        assert_eq!(result.unwrap_err().to_string(), "Empty resource path");
+    }
+
+    #[test]
+    fn test_remove_resource_deployment_not_found() {
+        let mut state = serde_json::json!({
+            "resources": {
+                "target": {"type": "root"}
+            },
+            "deployments": {}
+        });
+
+        let resource_path = ComponentPath(vec!["deploy1".to_string(), "target".to_string()]);
+        let result = remove_resource_from_deployment_state(&mut state, &resource_path);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Deployment 'deploy1' not found in state while removing resource deploy1.target"
+        );
+    }
+
+    #[test]
+    fn test_remove_resource_without_a_resources_object() {
+        let mut state = serde_json::json!({});
+
+        let resource_path = ComponentPath(vec!["target".to_string()]);
+        let result = remove_resource_from_deployment_state(&mut state, &resource_path);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "No resources object found in state while removing resource target"
+        );
     }
 }

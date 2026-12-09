@@ -13,7 +13,6 @@ use nixops4_core::eval_api::{
     EvalRequest, EvalResponse, Id, IdNum, MessageType, NamedProperty, Property, QueryRequest,
     QueryResponseValue, ResourceProviderInfo, ResourceType, StepResult,
 };
-use nixops4_resource_runner::{ResourceProviderClient, ResourceProviderConfig};
 use pubsub_rs::Pubsub;
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Display, sync::Arc};
@@ -23,13 +22,54 @@ use tracing::{info_span, Instrument as _};
 
 type CleanupTask = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send>;
 
-/// Capability token that grants permission to perform mutations (create/update/delete).
+/// Capability token that grants permission to perform mutations (create/update/delete)
+/// on resources.
 ///
-/// This type ensures at compile time that mutation operations can only be
-/// performed when explicitly authorized. Goals that perform mutations require
-/// this token, while Preview variants allow read-only introspection.
+/// It encodes an application-level constraint within nixops4's coordination logic.
+/// It does not control lower-level write operations.
+/// For instance, it is not required for state write operations, because
+/// information about resources can be discovered even when change is not the intent,
+/// and forbidding such information to be persisted is worse. (This will come up when
+/// resource read operations are used.)
+///
+/// This type does not carry any data or any real capability, so it does not by
+/// itself *enforce* the application-level requirement; for that it is reliant on
+/// both the creation and "consumption" side to be correct and complete. Specifically:
+/// - nixops4 must only call mutating nixops4-resource-runner operations while it holds
+///   the token.
+/// - `MutationCapability` must only be created at the CLI layer by commands whose
+///   intent is clearly to make changes to resources.
+///
+/// Some operations have a mutating and non-mutating variant, indicated by an
+/// `Option<MutationCapability>` parameter.
+/// To help readability, and highlight the lack of mutation, use [`READ_ONLY`] instead of
+/// `None` for the non-mutating call.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct MutationCapability;
+
+/// `None`, but for [`MutationCapability`] only.
+///
+/// By naming it, the intent is clear, and when used, makes the origins of read-only
+/// intent easy to find.
+pub const READ_ONLY: Option<MutationCapability> = None;
+
+/// How a resource is accounted for.
+pub(crate) enum Tracking {
+    /// It declares no state, so the declaration is all there is.
+    Untracked,
+    /// It declares a state resource, but the state has no live record of it.
+    Unrecorded {
+        state_path: ComponentPath,
+        handle: Arc<crate::state::StateHandle>,
+    },
+    /// It declares a state resource, and this is what that recorded.
+    Recorded {
+        #[expect(dead_code)]
+        state_path: ComponentPath,
+        handle: Arc<crate::state::StateHandle>,
+        recorded: crate::state::ResourceState,
+    },
+}
 
 /// An item in the deployment preview, representing either a known resource
 /// or an unknown structure blocked by a structural dependency.
@@ -39,6 +79,42 @@ pub enum PreviewItem {
     Resource(ComponentPath),
     /// A structural dependency that must be resolved before the full structure is known.
     StructuralDependency(StructuralDependency),
+}
+
+/// Why a resource's output could not be read without applying it.
+#[derive(Clone, Debug)]
+pub(crate) enum NotRecorded {
+    /// The resource declares no state, so its outputs are not kept.
+    // TODO: mitigate by adding provider Read operation
+    Untracked,
+    /// Its state resource holds no live record of it.
+    Unrecorded { state_path: ComponentPath },
+}
+
+impl NotRecorded {
+    /// The error for a caller that has no way to carry on without the value.
+    fn into_error(self, resource: &ComponentPath) -> anyhow::Error {
+        match self {
+            NotRecorded::Untracked => anyhow::anyhow!(
+                "Resource {} declares no state, so its outputs are not recorded",
+                resource
+            ),
+            NotRecorded::Unrecorded { state_path } => anyhow::anyhow!(
+                "Resource {} has no live record in {} to work from",
+                resource,
+                state_path
+            ),
+        }
+    }
+}
+
+/// What a read-only command was doing when a dependency could not be read.
+fn read_only_context(dep: &NamedProperty) -> String {
+    format!(
+        "the current command uses the deployment in read-only mode, so output {}.{} has to come \
+         from the state",
+        dep.resource, dep.name
+    )
 }
 
 /// A dependency that occurs not merely between inputs and outputs of resources,
@@ -51,6 +127,18 @@ pub struct StructuralDependency {
     pub path: Option<ComponentPath>,
     /// The resource output this structure depends on.
     pub depends_on: NamedProperty,
+}
+
+impl StructuralDependency {
+    /// The message for a member whose load it blocked.
+    pub(crate) fn into_error(self, path: &ComponentPath) -> anyhow::Error {
+        anyhow::anyhow!(
+            "Structural dependency while loading member '{}' (depends on {}.{})",
+            path,
+            self.depends_on.resource,
+            self.depends_on.name,
+        )
+    }
 }
 
 impl Display for PreviewItem {
@@ -104,7 +192,7 @@ pub enum Goal {
     /// This is the fine-grained memoizable unit - no mutation_cap so same ID is reused.
     AssignMemberId(Id<CompositeType>, String),
     /// Load a member, potentially resolving dependencies. Defers to AssignMemberId for the ID.
-    LoadMember(Id<CompositeType>, String, Option<MutationCapability>),
+    LoadMember(Id<CompositeType>, MemberPath, Option<MutationCapability>),
     /// Get resource provider info for a loaded resource.
     /// Note: path is only used for logging; id is the source of truth.
     GetResourceProviderInfo(Id<ResourceType>, ComponentPath, Option<MutationCapability>),
@@ -122,6 +210,10 @@ pub enum Goal {
     /// Get a resource output value (goes to ApplyResource).
     /// Note: path is only used for logging; id is the source of truth.
     GetResourceOutputValue(Id<ResourceType>, ComponentPath, String, MutationCapability),
+    /// Read a resource output value from the state, for a command that holds
+    /// no [`MutationCapability`] and so cannot apply the resource.
+    /// Note: path is only used for logging; id is the source of truth.
+    ReadResourceOutputValue(Id<ResourceType>, ComponentPath, String),
     /// Apply a single resource.
     /// Note: path is only used for logging; id is the source of truth.
     ApplyResource(Id<ResourceType>, ComponentPath, MutationCapability),
@@ -156,11 +248,11 @@ impl Display for Goal {
                     parent_id.num()
                 )
             }
-            Goal::LoadMember(parent_id, name, _cap) => {
+            Goal::LoadMember(parent_id, path, _cap) => {
                 write!(
                     f,
-                    "Load member '{}' from composite {}",
-                    name,
+                    "Load member {} from composite {}",
+                    path.as_path(),
                     parent_id.num()
                 )
             }
@@ -176,6 +268,9 @@ impl Display for Goal {
                     "Get resource input value for resource {} input {}",
                     path, input
                 )
+            }
+            Goal::ReadResourceOutputValue(_, path, property) => {
+                write!(f, "Read output {} of {} from the state", property, path)
             }
             Goal::GetResourceOutputValue(_, path, property, _cap) => {
                 write!(
@@ -211,6 +306,8 @@ pub enum Outcome {
     ResourceInputsListed(Vec<String>),
     ResourceInputValue(Value),
     ResourceOutputValue, /*Value ignored because passed eagerly before ResourceOutputs, a dependency of this.*/
+    /// An output from state, or the reason we don't have it
+    ResourceOutputRead(Result<(), NotRecorded>),
     ResourceOutputs(nixops4_resource::schema::v0::ExtantResource),
     RunState(Arc<crate::state::StateHandle>),
 }
@@ -262,54 +359,9 @@ impl WorkContext {
         composite_path: &ComponentPath,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Result<Vec<String>, StructuralDependency>> {
-        let r = context
-            .require(Goal::ListMembers(
-                composite_id,
-                composite_path.clone(),
-                mutation_cap,
-            ))
-            .await;
-        let outcome = match r {
-            Err(e) => bail!("Error while listing members: {}", e),
-            Ok(v) => clone_result(v.as_ref()),
-        }?;
-        match outcome {
-            Outcome::MembersListed(result) => Ok(result),
-            outcome => bail!("Unexpected outcome from ListMembers, {:?}", outcome),
-        }
-    }
-
-    /// Load a single member via LoadMember goal.
-    async fn load_member(
-        &self,
-        context: &TaskContext<Self>,
-        composite_id: Id<CompositeType>,
-        name: &str,
-        mutation_cap: Option<MutationCapability>,
-    ) -> Result<ComponentHandle> {
-        let r = context
-            .require(Goal::LoadMember(
-                composite_id,
-                name.to_string(),
-                mutation_cap,
-            ))
-            .await;
-        let outcome = match r {
-            Err(e) => bail!("Error while loading member '{}': {}", name, e),
-            Ok(v) => clone_result(v.as_ref()),
-        }?;
-        match outcome {
-            Outcome::MemberLoaded(Ok(handle)) => Ok(handle),
-            Outcome::MemberLoaded(Err(dep)) => {
-                bail!(
-                    "Structural dependency while loading member '{}' (depends on {}.{})",
-                    name,
-                    dep.depends_on.resource,
-                    dep.depends_on.name,
-                )
-            }
-            outcome => bail!("Unexpected outcome from LoadMember, {:?}", outcome),
-        }
+        list_members(context, composite_id, composite_path.clone(), mutation_cap)
+            .await?
+            .await
     }
 
     /// Load all members in parallel and partition by kind, preserving typed IDs.
@@ -318,6 +370,7 @@ impl WorkContext {
         &self,
         context: &TaskContext<Self>,
         composite_id: Id<CompositeType>,
+        composite_path: &ComponentPath,
         names: Vec<String>,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<
@@ -329,26 +382,27 @@ impl WorkContext {
             StructuralDependency,
         >,
     > {
-        // Spawn all LoadMember goals in parallel
-        let mut thunks = BTreeMap::new();
+        // Ask for all of them before awaiting any, so that they load in parallel
+        let mut loading = BTreeMap::new();
         for name in names {
-            let thunk = context
-                .spawn(Goal::LoadMember(composite_id, name.clone(), mutation_cap))
-                .await?;
-            thunks.insert(name, thunk);
+            let member = load_member(
+                context,
+                composite_id,
+                MemberPath::new(composite_path, name.clone()),
+                mutation_cap,
+            )
+            .await?;
+            loading.insert(name, member);
         }
 
         // Await all and partition by kind, keeping typed IDs
         let mut resources = BTreeMap::new();
         let mut composites = BTreeMap::new();
-        for (name, outcome) in Thunk::force_into_map(thunks).await {
-            let handle = match clone_result(&outcome)? {
-                Outcome::MemberLoaded(Ok(h)) => h,
-                Outcome::MemberLoaded(Err(dep)) => {
-                    // Structural dependency - return it
-                    return Ok(Err(dep));
-                }
-                outcome => bail!("Unexpected outcome from LoadMember: {:?}", outcome),
+        for (name, member) in loading {
+            let handle = match member.await? {
+                Ok(handle) => handle,
+                // Structural dependency - return it
+                Err(dep) => return Ok(Err(dep)),
             };
             match handle {
                 ComponentHandle::Resource(id) => {
@@ -389,7 +443,7 @@ impl WorkContext {
         };
 
         let (resources, composites) = match self
-            .load_and_partition_members(context, composite_id, names, mutation_cap)
+            .load_and_partition_members(context, composite_id, composite_path, names, mutation_cap)
             .await?
         {
             Ok(partitioned) => partitioned,
@@ -416,7 +470,10 @@ impl WorkContext {
         }
         let (parent_path, name) = composite_path.parent().unwrap();
         let parent_id = Box::pin(self.get_composite_id(context, &parent_path)).await?;
-        let handle = self.load_member(context, parent_id, name, None).await?;
+        let path = MemberPath::new(&parent_path, name.to_string());
+        let handle = load_member_resolved(context, parent_id, path, READ_ONLY)
+            .await
+            .with_context(|| format!("while resolving '{}'", composite_path))?;
         match handle {
             ComponentHandle::Composite(id) => Ok(id),
             ComponentHandle::Resource(_) => {
@@ -428,63 +485,45 @@ impl WorkContext {
         }
     }
 
-    /// Helper to get a resource ID from a path.
-    async fn get_resource_id(
-        &self,
-        context: &TaskContext<Self>,
-        resource_path: &ComponentPath,
-    ) -> Result<Id<ResourceType>> {
-        let (parent_path, name) = resource_path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("Cannot get resource ID for root path"))?;
-        let parent_id = self.get_composite_id(context, &parent_path).await?;
-        let handle = self.load_member(context, parent_id, name, None).await?;
-        match handle {
-            ComponentHandle::Resource(id) => Ok(id),
-            ComponentHandle::Composite(_) => {
-                bail!(
-                    "Expected resource at {}, but found composite",
-                    resource_path
-                )
-            }
-        }
-    }
-
-    /// Resolve a dependency by requiring the resource output value.
+    /// Resolve a dependency: apply the resource where a capability allows it,
+    /// and read the state otherwise, where the inner `Err` says why there is
+    /// no value.
     async fn resolve_dependency(
         &self,
         context: &TaskContext<Self>,
         dep: &NamedProperty,
         mutation_cap: Option<MutationCapability>,
-    ) -> Result<()> {
-        // TODO: pass the command name (e.g. "state dump") into the error
-        // so users know which invocation triggered read-only mode.
-        let cap = mutation_cap.with_context(|| {
-            format!(
-                "the current command uses the deployment in read-only mode, \
-                 but this depends on output {}.{}, which requires applying \
-                 that resource first",
-                dep.resource, dep.name
-            )
-        })?;
-        let dep_id = self.get_resource_id(context, &dep.resource).await?;
+    ) -> Result<Result<(), NotRecorded>> {
+        let dep_id = resolve_resource_path(context, &dep.resource).await?;
+        let goal = match mutation_cap {
+            Some(cap) => {
+                Goal::GetResourceOutputValue(dep_id, dep.resource.clone(), dep.name.clone(), cap)
+            }
+            // TODO: name the running command in the error, so that a user
+            //   knows which invocation refused to apply. It belongs in a
+            //   field of the context rather than in the goal, which is also
+            //   the task lookup key.
+            None => Goal::ReadResourceOutputValue(dep_id, dep.resource.clone(), dep.name.clone()),
+        };
         let r = context
-            .require(Goal::GetResourceOutputValue(
-                dep_id,
-                dep.resource.clone(),
-                dep.name.clone(),
-                cap,
-            ))
+            .require(goal)
             .await
             .with_context(|| format!("resolving dependency {}.{}", dep.resource, dep.name))?;
-        clone_result(&r)?;
-        Ok(())
+        let outcome = match mutation_cap {
+            Some(_) => clone_result(&r)?,
+            None => clone_result(&r).with_context(|| read_only_context(dep))?,
+        };
+        match outcome {
+            Outcome::ResourceOutputRead(read) => Ok(read),
+            _ => Ok(Ok(())),
+        }
     }
 
     /// Low-level helper to send ListMembers request and receive response.
     async fn eval_list_members(
         &self,
         composite_id: Id<CompositeType>,
+        composite_path: &ComponentPath,
     ) -> Result<StepResult<Vec<String>>> {
         let msg_id = self.eval_sender.next_id();
         let rx = self.id_subscriptions.subscribe(vec![msg_id.num()]).await;
@@ -498,7 +537,9 @@ impl WorkContext {
                 .await
                 .context("waiting for ListMembers response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => {
+                    bail!("while evaluating the members of {}: {}", composite_path, e)
+                }
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ListMembers(step_result) => {
@@ -543,7 +584,7 @@ impl WorkContext {
 
         // List and partition members (preview mode: returns structural dependency if blocked)
         let (resources, nested_composites) = match self
-            .list_members_partitioned(&context, composite_id, &composite_path, None)
+            .list_members_partitioned(&context, composite_id, &composite_path, READ_ONLY)
             .await?
         {
             Ok(partitioned) => partitioned,
@@ -563,20 +604,12 @@ impl WorkContext {
         let mut nested_thunks = Vec::new();
         for (name, nested_id) in &nested_composites {
             let nested_path = composite_path.child(name.clone());
-            let thunk = context
-                .spawn(Goal::Preview(*nested_id, nested_path))
-                .await?;
-            nested_thunks.push(thunk);
+            nested_thunks.push(preview(&context, *nested_id, nested_path).await?);
         }
 
         // Collect results from nested composites
-        for thunk in nested_thunks {
-            match clone_result(thunk.force().await.as_ref())? {
-                Outcome::Preview(nested_items) => {
-                    items.extend(nested_items);
-                }
-                outcome => panic!("Unexpected outcome from Preview: {:?}", outcome),
-            }
+        for nested in nested_thunks {
+            items.extend(nested.await?);
         }
 
         Ok(Outcome::Preview(items))
@@ -591,13 +624,9 @@ impl WorkContext {
         mutation_cap: MutationCapability,
     ) -> Result<Outcome> {
         // First, preview to get all known resources and structural dependencies
-        let preview_thunk = context
-            .require(Goal::Preview(composite_id, composite_path.clone()))
+        let preview_items = preview(&context, composite_id, composite_path.clone())
+            .await?
             .await?;
-        let preview_items = match clone_result(&preview_thunk)? {
-            Outcome::Preview(items) => items,
-            outcome => panic!("Unexpected outcome from Preview: {:?}", outcome),
-        };
 
         // Print preview items grouped together
         if preview_items.is_empty() {
@@ -621,41 +650,25 @@ impl WorkContext {
         let mut nested_thunks = Vec::new();
         for (name, nested_id) in &nested_composites {
             let nested_path = composite_path.child(name.clone());
-            let thunk = context
-                .spawn(Goal::Apply(*nested_id, nested_path, mutation_cap))
-                .await?;
-            nested_thunks.push(thunk);
+            nested_thunks.push(apply(&context, *nested_id, nested_path, mutation_cap).await?);
         }
 
         // Apply resources (IDs already available from partitioning)
-        let mut resource_thunk_map = BTreeMap::new();
+        let mut applying = BTreeMap::new();
         for (resource_path, id) in &resources {
-            let r = context
-                .spawn(Goal::ApplyResource(
-                    *id,
-                    resource_path.clone(),
-                    mutation_cap,
-                ))
-                .await?;
-            resource_thunk_map.insert(*id, r);
+            let resource =
+                apply_resource(&context, *id, resource_path.clone(), mutation_cap).await?;
+            applying.insert(*id, resource);
         }
 
         let mut resource_map = BTreeMap::new();
-        for (id, outcome) in Thunk::force_into_map(resource_thunk_map).await {
-            match clone_result(&outcome)? {
-                Outcome::ResourceOutputs(i) => {
-                    resource_map.insert(id, i);
-                }
-                _ => panic!("Unexpected outcome from ApplyResource: {:?}", outcome),
-            }
+        for (id, resource) in applying {
+            resource_map.insert(id, resource.await?);
         }
 
         // Wait for nested composites to complete
-        for thunk in nested_thunks {
-            match clone_result(thunk.force().await.as_ref())? {
-                Outcome::Done() => {}
-                outcome => panic!("Unexpected outcome from Apply: {:?}", outcome),
-            }
+        for nested in nested_thunks {
+            nested.await?;
         }
 
         // TODO: this application logic doesn't belong here
@@ -691,13 +704,23 @@ impl WorkContext {
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
         loop {
-            let step = self.eval_list_members(composite_id).await?;
+            let step = self
+                .eval_list_members(composite_id, &composite_path)
+                .await?;
             match step {
                 StepResult::Done(names) => {
                     return Ok(Outcome::MembersListed(Ok(names)));
                 }
                 StepResult::Needs(dep) => match mutation_cap {
-                    Some(cap) => self.resolve_dependency(&context, &dep, Some(cap)).await?,
+                    Some(cap) => {
+                        self.resolve_dependency(&context, &dep, Some(cap))
+                            .await?
+                            .expect("a mutation capability resolves every dependency");
+                    }
+                    // A preview must report this rather than read the
+                    // state: it runs inside an apply, where the state
+                    // resource may not be applied yet. A read-only command
+                    // could read it, but both arrive here as no capability.
                     None => {
                         return Ok(Outcome::MembersListed(Err(StructuralDependency {
                             path: Some(composite_path),
@@ -740,6 +763,7 @@ impl WorkContext {
     async fn eval_get_component_kind(
         &self,
         id: Id<AnyType>,
+        path: &ComponentPath,
     ) -> Result<StepResult<ComponentHandle>> {
         let message_id: Id<MessageType> = self.eval_sender.next_id();
         let rx = self
@@ -759,7 +783,9 @@ impl WorkContext {
                 .await
                 .context("waiting for GetComponentKind response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => {
+                    bail!("while evaluating the kind of member {}: {}", path, e)
+                }
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ComponentKind(step_result) => {
@@ -780,26 +806,31 @@ impl WorkContext {
         &self,
         context: TaskContext<Self>,
         parent_id: Id<CompositeType>,
-        name: String,
+        path: MemberPath,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
+        let name = path.name().to_string();
         // Get stable ID from AssignMemberId (also kicks off eval)
-        let r = context
-            .require(Goal::AssignMemberId(parent_id, name.clone()))
+        let id = assign_member_id(&context, parent_id, name.clone())
+            .await?
             .await?;
-        let id = match clone_result(&r)? {
-            Outcome::MemberIdAssigned(id) => id,
-            _ => bail!("Unexpected outcome from AssignMemberId"),
-        };
 
         loop {
-            let step = self.eval_get_component_kind(id).await?;
+            let step = self.eval_get_component_kind(id, path.as_path()).await?;
             match step {
                 StepResult::Done(handle) => {
                     return Ok(Outcome::MemberLoaded(Ok(handle)));
                 }
                 StepResult::Needs(dep) => match mutation_cap {
-                    Some(cap) => self.resolve_dependency(&context, &dep, Some(cap)).await?,
+                    Some(cap) => {
+                        self.resolve_dependency(&context, &dep, Some(cap))
+                            .await?
+                            .expect("a mutation capability resolves every dependency");
+                    }
+                    // A preview must report this rather than read the
+                    // state: it runs inside an apply, where the state
+                    // resource may not be applied yet. A read-only command
+                    // could read it, but both arrive here as no capability.
                     None => {
                         return Ok(Outcome::MemberLoaded(Err(StructuralDependency {
                             path: None,
@@ -815,6 +846,7 @@ impl WorkContext {
     async fn eval_get_resource_provider_info(
         &self,
         id: Id<ResourceType>,
+        resource_path: &ComponentPath,
     ) -> Result<StepResult<ResourceProviderInfo>> {
         let msg_id = self.eval_sender.next_id();
         let rx = self.id_subscriptions.subscribe(vec![msg_id.num()]).await;
@@ -828,7 +860,13 @@ impl WorkContext {
                 .await
                 .context("waiting for GetResourceProviderInfo response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => {
+                    bail!(
+                        "while evaluating the provider of resource {}: {}",
+                        resource_path,
+                        e
+                    )
+                }
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ResourceProviderInfo(step_result) => {
@@ -847,20 +885,34 @@ impl WorkContext {
 
     /// Get resource provider info, retrying on dependency.
     /// See [`StepResult::Needs`] for caching/retry semantics.
-    /// With mutation_cap None: errors on unresolved dependency instead of resolving it.
+    /// With mutation_cap None: a dependency is read from the state where that
+    /// resource is recorded, and is an error where it is not.
     async fn perform_get_resource_provider_info(
         &self,
         context: TaskContext<Self>,
         id: Id<ResourceType>,
-        _resource_path: ComponentPath,
+        resource_path: ComponentPath,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
         loop {
-            match self.eval_get_resource_provider_info(id).await? {
+            match self
+                .eval_get_resource_provider_info(id, &resource_path)
+                .await?
+            {
                 StepResult::Done(info) => return Ok(Outcome::ResourceProviderInfo(info)),
                 StepResult::Needs(dep) => {
-                    self.resolve_dependency(&context, &dep, mutation_cap)
-                        .await?;
+                    match self
+                        .resolve_dependency(&context, &dep, mutation_cap)
+                        .await?
+                    {
+                        Ok(()) => {}
+                        // This request answers with a value and has no way to
+                        // report that the structure is unknown, so it stops.
+                        Err(not_recorded) => {
+                            return Err(not_recorded.into_error(&dep.resource))
+                                .with_context(|| read_only_context(&dep))
+                        }
+                    }
                 }
             }
         }
@@ -870,6 +922,7 @@ impl WorkContext {
     async fn eval_list_resource_inputs(
         &self,
         id: Id<ResourceType>,
+        resource_path: &ComponentPath,
     ) -> Result<StepResult<Vec<String>>> {
         let msg_id = self.eval_sender.next_id();
         let rx = self.id_subscriptions.subscribe(vec![msg_id.num()]).await;
@@ -883,7 +936,13 @@ impl WorkContext {
                 .await
                 .context("waiting for ListResourceInputs response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => {
+                    bail!(
+                        "while evaluating the inputs of resource {}: {}",
+                        resource_path,
+                        e
+                    )
+                }
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ListResourceInputs(step_result) => {
@@ -902,32 +961,44 @@ impl WorkContext {
 
     /// List resource inputs, retrying on dependency.
     /// See [`StepResult::Needs`] for caching/retry semantics.
-    /// With mutation_cap None: errors on unresolved dependency instead of resolving it.
+    /// With mutation_cap None: a dependency is read from the state where that
+    /// resource is recorded, and is an error where it is not.
     async fn perform_list_resource_inputs(
         &self,
         context: TaskContext<Self>,
         id: Id<ResourceType>,
-        _resource_path: ComponentPath,
+        resource_path: ComponentPath,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
         loop {
-            match self.eval_list_resource_inputs(id).await? {
+            match self.eval_list_resource_inputs(id, &resource_path).await? {
                 StepResult::Done(input_names) => {
                     return Ok(Outcome::ResourceInputsListed(input_names))
                 }
                 StepResult::Needs(dep) => {
-                    self.resolve_dependency(&context, &dep, mutation_cap)
-                        .await?;
+                    match self
+                        .resolve_dependency(&context, &dep, mutation_cap)
+                        .await?
+                    {
+                        Ok(()) => {}
+                        // This request answers with a value and has no way to
+                        // report that the structure is unknown, so it stops.
+                        Err(not_recorded) => {
+                            return Err(not_recorded.into_error(&dep.resource))
+                                .with_context(|| read_only_context(&dep))
+                        }
+                    }
                 }
             }
         }
     }
 
+    /// With mutation_cap None: bails on structural dependency (read-only mode).
     async fn perform_get_resource_input_value(
         &self,
         context: TaskContext<Self>,
         id: Id<ResourceType>,
-        _resource_path: ComponentPath,
+        resource_path: ComponentPath,
         input_name: String,
         mutation_cap: Option<MutationCapability>,
     ) -> Result<Outcome> {
@@ -950,7 +1021,12 @@ impl WorkContext {
                 .await
                 .context("waiting for GetResourceInputValue response")?;
             match r {
-                EvalResponse::Error(_id, e) => bail!("Evaluation error: {}", e),
+                EvalResponse::Error(_id, e) => bail!(
+                    "while evaluating input '{}' of resource {}: {}",
+                    input_name,
+                    resource_path,
+                    e
+                ),
                 EvalResponse::QueryResponse(_id, query_response_value) => {
                     match query_response_value {
                         QueryResponseValue::ResourceInputValue(step_result) => match step_result {
@@ -958,8 +1034,18 @@ impl WorkContext {
                                 break Ok(Outcome::ResourceInputValue(value))
                             }
                             StepResult::Needs(dep) => {
-                                self.resolve_dependency(&context, &dep, mutation_cap)
-                                    .await?;
+                                match self
+                                    .resolve_dependency(&context, &dep, mutation_cap)
+                                    .await?
+                                {
+                                    Ok(()) => {}
+                                    // An input value is a value, so an
+                                    // unknown structure stops this request.
+                                    Err(not_recorded) => {
+                                        break Err(not_recorded.into_error(&dep.resource))
+                                            .with_context(|| read_only_context(&dep))
+                                    }
+                                }
                             }
                         },
                         _ => bail!(
@@ -973,6 +1059,48 @@ impl WorkContext {
         }
     }
 
+    /// Answer an output for a read-only command, from the state.
+    async fn perform_read_resource_output_value(
+        &self,
+        context: TaskContext<Self>,
+        id: Id<ResourceType>,
+        resource_path: ComponentPath,
+        property: String,
+    ) -> Result<Outcome> {
+        let provider_info =
+            get_resource_provider_info(&context, id, resource_path.clone(), READ_ONLY)
+                .await?
+                .await?;
+        let recorded = match tracking(&context, &resource_path, &provider_info, READ_ONLY).await? {
+            Tracking::Recorded { recorded, .. } => recorded,
+            Tracking::Unrecorded { state_path, .. } => {
+                return Ok(Outcome::ResourceOutputRead(Err(NotRecorded::Unrecorded {
+                    state_path,
+                })))
+            }
+            Tracking::Untracked => {
+                return Ok(Outcome::ResourceOutputRead(Err(NotRecorded::Untracked)))
+            }
+        };
+        check_recorded_type(&recorded, &provider_info)?;
+        if !recorded.output_properties.contains_key(&property) {
+            bail!(
+                "Resource {} does not have output {} in the state",
+                resource_path,
+                property
+            );
+        }
+        self.publish_resource_outputs(
+            &resource_path,
+            recorded.input_properties.clone(),
+            recorded.output_properties.clone(),
+            recorded.type_.clone(),
+            recorded.private_state.clone().into(),
+        )
+        .await?;
+        Ok(Outcome::ResourceOutputRead(Ok(())))
+    }
+
     async fn perform_get_resource_output_value(
         &self,
         context: TaskContext<Self>,
@@ -982,27 +1110,26 @@ impl WorkContext {
         mutation_cap: MutationCapability,
     ) -> Result<Outcome> {
         // Apply the resource
-        let r = context
-            .require(Goal::ApplyResource(id, resource_path.clone(), mutation_cap))
+        let extant_resource = apply_resource(&context, id, resource_path.clone(), mutation_cap)
+            .await?
             .await?;
-        let outcome = clone_result(&r)?;
-        match outcome {
-            Outcome::ResourceOutputs(extant_resource) => {
-                if let Some(output_properties) = &extant_resource.output_properties {
-                    if output_properties.contains_key(&property) {
-                        Ok(Outcome::ResourceOutputValue)
-                    } else {
-                        bail!(
-                            "Resource {} does not have output {}",
-                            resource_path,
-                            property
-                        )
-                    }
+        // ExtantResource is the provider protocol type for a resource both before
+        // and after apply, so output_properties stays an Option here even
+        // though, having just applied, it can only be None if the provider
+        // itself sent no outputs.
+        match &extant_resource.output_properties {
+            Some(output_properties) => {
+                if output_properties.contains_key(&property) {
+                    Ok(Outcome::ResourceOutputValue)
                 } else {
-                    bail!("Resource {} has no output properties", resource_path)
+                    bail!(
+                        "Resource {} does not have output {}",
+                        resource_path,
+                        property
+                    )
                 }
             }
-            _ => panic!("Unexpected outcome from ApplyResource: {:?}", outcome),
+            None => bail!("Resource {} has no output properties", resource_path),
         }
     }
 
@@ -1019,67 +1146,24 @@ impl WorkContext {
         ResourceProviderInfo,
         Thunk<std::result::Result<serde_json::Map<String, serde_json::Value>, Arc<anyhow::Error>>>,
     )> {
-        let provider_info_thunk = context
-            .spawn(Goal::GetResourceProviderInfo(
-                id,
-                resource_path.clone(),
-                mutation_cap,
-            ))
-            .await?;
+        // These two requests are concurrent.
+        let provider_info =
+            get_resource_provider_info(context, id, resource_path.clone(), mutation_cap).await?;
+        let value_futs =
+            request_resource_input_values(context, id, resource_path.clone(), mutation_cap).await?;
 
-        let resource_inputs_list_id = context
-            .spawn(Goal::ListResourceInputs(
-                id,
-                resource_path.clone(),
-                mutation_cap,
-            ))
-            .await?;
+        let provider_info = provider_info.await?;
 
-        let inputs_list = {
-            let outcome = clone_result(resource_inputs_list_id.force().await.as_ref())?;
-            match outcome {
-                Outcome::ResourceInputsListed(i) => i,
-                _ => {
-                    panic!("Unexpected outcome from ListResourceInputs: {:?}", outcome)
-                }
-            }
-        };
-
-        let mut inputs_thunks = BTreeMap::new();
-        for input_name in inputs_list {
-            let input_id = context
-                .spawn(Goal::GetResourceInputValue(
-                    id,
-                    resource_path.clone(),
-                    input_name.clone(),
-                    mutation_cap,
-                ))
-                .await?;
-            inputs_thunks.insert(input_name, input_id);
-        }
-
-        let provider_info = {
-            let outcome = clone_result(provider_info_thunk.force().await.as_ref())?;
-            match outcome {
-                Outcome::ResourceProviderInfo(i) => i,
-                _ => panic!(
-                    "Unexpected outcome from GetResourceProviderInfo: {:?}",
-                    outcome
-                ),
-            }
-        };
-
+        // Returned unforced, like the request above, so that a caller can
+        // overlap its own work with the values arriving. The apply path
+        // starts the resource's state resource in the meantime.
         let inputs_thunk = Thunk::new(async move {
             let mut inputs = serde_json::Map::new();
-            for (input_name, thunk) in inputs_thunks {
-                match clone_result(thunk.force().await.as_ref()) {
-                    Ok(Outcome::ResourceInputValue(v)) => {
-                        inputs.insert(input_name, v);
+            for (name, value_fut) in value_futs {
+                match value_fut.await {
+                    Ok(value) => {
+                        inputs.insert(name, value);
                     }
-                    Ok(outcome) => panic!(
-                        "Unexpected outcome from GetResourceInputValue: {:?}",
-                        outcome
-                    ),
                     Err(e) => return Err(Arc::new(e)),
                 }
             }
@@ -1096,6 +1180,7 @@ impl WorkContext {
         inputs: serde_json::Map<String, serde_json::Value>,
         outputs: serde_json::Map<String, serde_json::Value>,
         resource_type: String,
+        private_state: nixops4_resource::schema::v0::PrivateState,
     ) -> Result<Outcome> {
         if self.options.verbose {
             eprintln!("Resource outputs: {:?}", outputs);
@@ -1120,6 +1205,7 @@ impl WorkContext {
             input_properties: nixops4_resource::schema::v0::InputProperties(inputs),
             output_properties: Some(nixops4_resource::schema::v0::OutputProperties(outputs)),
             type_: nixops4_resource::schema::v0::ResourceType(resource_type),
+            private_state,
         };
 
         Ok(Outcome::ResourceOutputs(resource))
@@ -1136,86 +1222,40 @@ impl WorkContext {
             .resolve_resource_inputs(&context, id, &resource_path, Some(mutation_cap))
             .await?;
 
-        let state_provider = match &provider_info.state {
-            Some(state_resource_path) => {
-                // Get the state resource ID
-                let state_resource_id = self
-                    .get_resource_id(&context, state_resource_path)
-                    .await
-                    .with_context(|| {
-                    format!(
-                        "Invalid state reference '{}' for resource",
-                        state_resource_path
-                    )
-                })?;
-
-                let thunk = context
-                    .spawn(Goal::RunState(
-                        state_resource_id,
-                        state_resource_path.clone(),
-                        Some(mutation_cap),
-                    ))
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "Failed to start state provider '{}' for resource",
-                            state_resource_path
-                        )
-                    })?;
-                Some((state_resource_path, state_resource_id, thunk))
-            }
-            None => None,
-        };
-
-        let state = match state_provider {
-            Some((_state_resource_id, _state_resource_name, thunk)) => {
-                let outcome = clone_result(thunk.force().await.as_ref())?;
-                match outcome {
-                    Outcome::RunState(i) => Some(i),
-                    _ => panic!("Unexpected outcome from RunState: {:?}", outcome),
-                }
-            }
-            None => None,
-        };
+        let (state, mut saved_past_resource) =
+            match tracking(&context, &resource_path, &provider_info, Some(mutation_cap)).await? {
+                Tracking::Untracked => (None, None),
+                Tracking::Unrecorded {
+                    state_path: _,
+                    handle,
+                } => (Some(handle), None),
+                Tracking::Recorded {
+                    state_path: _,
+                    handle,
+                    recorded,
+                } => (Some(handle), Some(recorded)),
+            };
 
         let inputs = clone_result(inputs_thunk.force().await)?;
 
-        // Read past resource once and cache it for both the skip check and the
-        // later create-vs-update decision, avoiding a second state lock.
-        //
-        // Skip optimization: see "Skipping Unchanged Resources" in
-        // doc/manual/src/concept/resource.md for the assumptions.
-        let mut saved_past_resource: Option<crate::state::ResourceState> = None;
-        if let Some(ref state_handle) = state {
-            saved_past_resource = state_handle
-                .current
-                .lock()
-                .await
-                .deployment
-                .get_resource(&resource_path)
-                .cloned();
-            if let Some(ref past_resource) = saved_past_resource {
-                if past_resource.type_ != provider_info.resource_type {
-                    bail!(
-                        "Resource type change is not supported: {} != {}",
-                        past_resource.type_,
-                        provider_info.resource_type
-                    );
-                }
-                if inputs == past_resource.input_properties {
-                    tracing::info!(
-                        "Skipping update for resource {}: inputs unchanged",
-                        resource_path
-                    );
-                    return self
-                        .publish_resource_outputs(
-                            &resource_path,
-                            inputs,
-                            past_resource.output_properties.clone(),
-                            provider_info.resource_type,
-                        )
-                        .await;
-                }
+        if let Some(ref past_resource) = saved_past_resource {
+            check_recorded_type(past_resource, &provider_info)?;
+            // The skip optimization: see "Skipping Unchanged Resources" in
+            // doc/manual/src/concept/resource.md for the assumptions.
+            if inputs == past_resource.input_properties {
+                tracing::info!(
+                    "Skipping update for resource {}: inputs unchanged",
+                    resource_path
+                );
+                return self
+                    .publish_resource_outputs(
+                        &resource_path,
+                        inputs,
+                        past_resource.output_properties.clone(),
+                        provider_info.resource_type,
+                        past_resource.private_state.clone().into(),
+                    )
+                    .await;
             }
         }
 
@@ -1232,32 +1272,41 @@ impl WorkContext {
             eprintln!("Resource inputs for {}: {:?}", resource_path, inputs);
         }
 
-        let provider_argv = provider::parse_provider(&provider_info.provider)?;
-        // Run the provider
-        let mut provider = ResourceProviderClient::new(ResourceProviderConfig {
-            provider_executable: provider_argv.executable,
-            provider_args: provider_argv.args,
-        })
-        .await?;
+        let mut provider = provider::start_provider(&provider_info).await?;
 
-        let outputs = match state {
-            None => provider
-                .create(provider_info.resource_type.as_str(), &inputs, false)
-                .await
-                .with_context(|| {
-                    format!("Failed to create stateless resource {}", resource_path)
-                })?,
+        let (outputs, private_state) = match state {
+            None => {
+                let written = provider
+                    .create(provider_info.resource_type.as_str(), &inputs, false)
+                    .await
+                    .with_context(|| {
+                        format!("Failed to create stateless resource {}", resource_path)
+                    })?;
+                // We don't have anywhere to persist private state if the resource
+                // does not have a state. Say so rather than dropping it in silence.
+                // See "Provider-Private State" in doc/manual/src/concept/resource.md.
+                if written.private_state.is_some() {
+                    tracing::warn!(
+                        "Provider for {} returned private state for a resource without state; \
+                         it is discarded, since there is nowhere to persist it. The provider \
+                         should declare requireState and refuse a create when isStateful is false.",
+                        resource_path
+                    );
+                }
+                (written.output_properties, None)
+            }
             Some(ref state_handle) => {
                 match saved_past_resource.take() {
                     Some(past_resource) => {
                         // Type check already done above; inputs differ if we reach here
                         tracing::debug!("Updating resource {}: inputs changed", resource_path);
-                        let outputs = provider
+                        let written = provider
                             .update(
                                 provider_info.resource_type.as_str(),
                                 &inputs,
                                 &past_resource.input_properties,
                                 &past_resource.output_properties,
+                                past_resource.private_state.clone(),
                             )
                             .await
                             .with_context(|| {
@@ -1266,11 +1315,12 @@ impl WorkContext {
                         let current_resource = crate::state::ResourceState {
                             type_: provider_info.resource_type.clone(),
                             input_properties: inputs.clone(),
-                            output_properties: outputs.clone(),
+                            output_properties: written.output_properties.clone(),
+                            private_state: written.private_state.clone(),
                         };
                         if current_resource != past_resource {
                             state_handle
-                                .resource_event(
+                                .record_resource_event(
                                     &resource_path,
                                     "update",
                                     Some(&past_resource),
@@ -1278,10 +1328,10 @@ impl WorkContext {
                                 )
                                 .await?;
                         }
-                        outputs
+                        (written.output_properties, written.private_state)
                     }
                     None => {
-                        let outputs = provider
+                        let written = provider
                             .create(provider_info.resource_type.as_str(), &inputs, true)
                             .await
                             .with_context(|| {
@@ -1290,12 +1340,18 @@ impl WorkContext {
                         let current_resource = crate::state::ResourceState {
                             type_: provider_info.resource_type.clone(),
                             input_properties: inputs.clone(),
-                            output_properties: outputs.clone(),
+                            output_properties: written.output_properties.clone(),
+                            private_state: written.private_state.clone(),
                         };
                         state_handle
-                            .resource_event(&resource_path, "create", None, &current_resource)
+                            .record_resource_event(
+                                &resource_path,
+                                "create",
+                                None,
+                                &current_resource,
+                            )
                             .await?;
-                        outputs
+                        (written.output_properties, written.private_state)
                     }
                 }
             }
@@ -1308,8 +1364,69 @@ impl WorkContext {
         // per resource, except when it's a state provider (elsewhere).
         provider.close_wait().await?;
 
-        self.publish_resource_outputs(&resource_path, inputs, outputs, provider_info.resource_type)
-            .await
+        self.publish_resource_outputs(
+            &resource_path,
+            inputs,
+            outputs,
+            provider_info.resource_type,
+            private_state.into(),
+        )
+        .await
+    }
+
+    /// Open the state resource at `path`, so that the state it holds can be
+    /// read and written.
+    ///
+    /// With a `MutationCapability` the resource is applied first, because a
+    /// state resource is a resource like any other and may not exist yet.
+    /// Without one it stays unapplied. The provider is then given what the
+    /// declared state resource records of it, or its declaration when it
+    /// does not declare `state`. It fails when that state resource holds no live
+    /// record of it, or records another type. See `unapplied_resource`.
+    // TODO: an untracked state resource is opened with no outputs. Pass the
+    //       outputs of a read operation?
+    async fn perform_run_state(
+        &self,
+        context: TaskContext<Self>,
+        id: Id<ResourceType>,
+        path: ComponentPath,
+        cap: Option<MutationCapability>,
+    ) -> Result<Outcome> {
+        // Check that it's a valid state resource before applying it potentially fruitlessly
+        let provider_info =
+            get_resource_provider_info_for_state_resource(&context, id, &path, cap).await?;
+
+        let resource = match cap {
+            Some(cap) => {
+                apply_resource(&context, id, path.clone(), cap)
+                    .await
+                    .with_context(|| format!("Failed to apply resource {}", path))?
+                    .await?
+            }
+            None => {
+                // Read-only path: the resource is not applied, so it is
+                // described by what its state resource records of it, or by
+                // its declaration when it has no state resource.
+                let (resource, _state_handle) =
+                    unapplied_resource(&context, id, &path, &provider_info).await?;
+                resource
+            }
+        };
+
+        let handle = crate::state::StateHandle::open(&provider_info, &resource, &path).await?;
+
+        // Register cleanup task for this state handle
+        {
+            let handle_for_cleanup = handle.clone();
+            let cleanup_task = Box::new(
+                move || -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+                    Box::pin(async move { handle_for_cleanup.close().await })
+                },
+            );
+            self.state.lock().await.cleanup_tasks.push(cleanup_task);
+        }
+
+        Ok(Outcome::RunState(handle))
     }
 }
 
@@ -1350,8 +1467,8 @@ impl TaskWork for WorkContext {
                     .instrument(info_span!("Assigning member ID"))
                     .await
             }
-            Goal::LoadMember(parent_id, name, mutation_cap) => {
-                self.perform_load_member(context, parent_id, name, mutation_cap)
+            Goal::LoadMember(parent_id, path, mutation_cap) => {
+                self.perform_load_member(context, parent_id, path, mutation_cap)
                     .instrument(info_span!("Loading member"))
                     .await
             }
@@ -1392,6 +1509,18 @@ impl TaskWork for WorkContext {
                     .await
             }
 
+            Goal::ReadResourceOutputValue(id, path, property) => {
+                let path_2 = path.clone();
+                let property_2 = property.clone();
+                self.perform_read_resource_output_value(context, id, path, property)
+                    .instrument(info_span!(
+                        "Reading resource output value",
+                        resource = ?path_2,
+                        property = property_2
+                    ))
+                    .await
+            }
+
             Goal::GetResourceOutputValue(id, path, property, cap) => {
                 let path_2 = path.clone();
                 let property_2 = property.clone();
@@ -1413,87 +1542,13 @@ impl TaskWork for WorkContext {
             }
 
             Goal::RunState(id, path, cap) => {
-                (async {
-                    let (resource, provider_info) = match cap {
-                        Some(cap) => {
-                            // Mutating path: apply the resource first
-                            let r = context
-                                .require(Goal::ApplyResource(id, path.clone(), cap))
-                                .await
-                                .with_context(|| format!("Failed to apply resource {}", path))?;
-                            let resource = {
-                                let outcome = clone_result(r.as_ref())?;
-                                match outcome {
-                                    Outcome::ResourceOutputs(i) => i,
-                                    _ => panic!(
-                                        "Unexpected outcome from ApplyResource: {:?}",
-                                        outcome
-                                    ),
-                                }
-                            };
-
-                            // Get the provider info
-                            let provider_info_thunk = context
-                                .spawn(Goal::GetResourceProviderInfo(id, path.clone(), Some(cap)))
-                                .await
-                                .with_context(|| {
-                                    format!("Failed to get provider info for resource {}", path)
-                                })?;
-                            let provider_info = {
-                                let outcome =
-                                    clone_result(provider_info_thunk.force().await.as_ref())?;
-                                match outcome {
-                                    Outcome::ResourceProviderInfo(i) => i,
-                                    _ => panic!(
-                                        "Unexpected outcome from GetResourceProviderInfo: {:?}",
-                                        outcome
-                                    ),
-                                }
-                            };
-
-                            (resource, provider_info)
-                        }
-                        None => {
-                            // Read-only path: resolve inputs without applying
-                            let (provider_info, inputs_thunk) = self
-                                .resolve_resource_inputs(&context, id, &path, None)
-                                .await?;
-                            let inputs = clone_result(inputs_thunk.force().await)?;
-
-                            let resource = nixops4_resource::schema::v0::ExtantResource {
-                                input_properties: nixops4_resource::schema::v0::InputProperties(
-                                    inputs,
-                                ),
-                                output_properties: None,
-                                type_: nixops4_resource::schema::v0::ResourceType(
-                                    provider_info.resource_type.clone(),
-                                ),
-                            };
-
-                            (resource, provider_info)
-                        }
-                    };
-
-                    let handle = crate::state::StateHandle::open(&provider_info, &resource).await?;
-
-                    // Register cleanup task for this state handle
-                    {
-                        let handle_for_cleanup = handle.clone();
-                        let cleanup_task = Box::new(
-                            move || -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-                                Box::pin(async move { handle_for_cleanup.close().await })
-                            },
-                        );
-                        self.state.lock().await.cleanup_tasks.push(cleanup_task);
-                    }
-
-                    Ok(Outcome::RunState(handle))
-                })
-                .instrument(info_span!(
-                    "Running state provider resource",
-                    resource = ?path
-                ))
-                .await
+                let path_2 = path.clone();
+                self.perform_run_state(context, id, path, cap)
+                    .instrument(info_span!(
+                        "Running state provider resource",
+                        resource = ?path_2
+                    ))
+                    .await
             }
         };
         Arc::new(r.map_err(Arc::new))
@@ -1521,16 +1576,661 @@ pub(crate) fn clone_anyhow_from_arc(e: &Arc<anyhow::Error>) -> anyhow::Error {
     err
 }
 
-/// Resolve a component path to a composite ID.
-pub(crate) async fn resolve_composite_path(
-    tasks: &crate::control::task_tracker::TaskTracker<WorkContext>,
-    path: ComponentPath,
-) -> Result<Id<CompositeType>> {
-    match tasks.run(Goal::ResolveCompositePath(path)).await.as_ref() {
-        Ok(Outcome::CompositeResolved(id)) => Ok(*id),
-        Ok(other) => bail!("Unexpected outcome from ResolveCompositePath: {:?}", other),
-        Err(e) => Err(clone_anyhow_from_arc(e)),
+/// How to request evaluation.
+///
+/// Inside a task the request is recorded as a dependency, so that cycles are
+/// detected, whereas outside the graph we have no task to attribute it to.
+/// This means `TaskContext` is always the preferred dispatcher.
+///
+/// In either case, `dispatch` starts the request before it returns.
+/// It does not wait for the returned thunk to be forced, enabling concurrency.
+#[allow(async_fn_in_trait)]
+pub(crate) trait Dispatch {
+    async fn dispatch(&self, goal: Goal) -> Result<Thunk<<WorkContext as TaskWork>::Output>>;
+}
+
+impl Dispatch for TaskContext<WorkContext> {
+    async fn dispatch(&self, goal: Goal) -> Result<Thunk<<WorkContext as TaskWork>::Output>> {
+        self.spawn(goal).await
     }
+}
+
+impl Dispatch for crate::control::task_tracker::TaskTracker<WorkContext> {
+    async fn dispatch(&self, goal: Goal) -> Result<Thunk<<WorkContext as TaskWork>::Output>> {
+        let thunk = self.create(goal).await;
+        let driving = thunk.clone();
+        tokio::spawn(async move {
+            driving.force().await;
+        });
+        Ok(thunk)
+    }
+}
+
+/// Send a request to the evaluator and hand back a future of its answer.
+///
+/// So this requires two awaits:
+/// 1. dispatch the goal
+/// 2. await the outcome
+///
+/// The split allows more work to be done or dispatched before awaiting outcomes,
+/// enabling concurrency.
+///
+// Functions of this shape also nicely hide the outcome variant matching invariant
+// that needs runtime checking. A wrong outcome variant means this module is wrong
+// about itself, so it panics rather than burdening callers with a case they cannot
+// act on.
+async fn request<T: 'static>(
+    dispatch: &impl Dispatch,
+    goal: Goal,
+    named: &'static str,
+    extract: fn(&Outcome) -> Option<T>,
+) -> Result<impl Future<Output = Result<T>> + 'static> {
+    let thunk = dispatch.dispatch(goal).await?;
+    Ok(async move {
+        match thunk.force().await.as_ref() {
+            Ok(outcome) => match extract(outcome) {
+                Some(value) => Ok(value),
+                None => panic!("Unexpected outcome from {}: {:?}", named, outcome),
+            },
+            Err(e) => Err(clone_anyhow_from_arc(e)),
+        }
+    })
+}
+
+/// Ask the evaluator to preview a composite.
+async fn preview(
+    dispatch: &impl Dispatch,
+    id: Id<CompositeType>,
+    path: ComponentPath,
+) -> Result<impl Future<Output = Result<Vec<PreviewItem>>> + 'static> {
+    request(
+        dispatch,
+        Goal::Preview(id, path),
+        "Preview",
+        |outcome| match outcome {
+            Outcome::Preview(items) => Some(items.clone()),
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// Apply a composite. Returned future: wait for completion.
+async fn apply(
+    dispatch: &impl Dispatch,
+    id: Id<CompositeType>,
+    path: ComponentPath,
+    mutation_cap: MutationCapability,
+) -> Result<impl Future<Output = Result<()>> + 'static> {
+    request(
+        dispatch,
+        Goal::Apply(id, path, mutation_cap),
+        "Apply",
+        |outcome| match outcome {
+            Outcome::Done() => Some(()),
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// Ask the evaluator which members a composite has.
+///
+/// The set of members can itself depend on a resource output, so this has the
+/// same two answers as [`load_member`]: with a `mutation_cap` the resource is
+/// applied until the names are known, and without one the structural
+/// dependency returned in `Err` says which output stands in the way.
+pub(crate) async fn list_members(
+    dispatch: &impl Dispatch,
+    id: Id<CompositeType>,
+    path: ComponentPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<
+    impl Future<Output = Result<std::result::Result<Vec<String>, StructuralDependency>>> + 'static,
+> {
+    request(
+        dispatch,
+        Goal::ListMembers(id, path, mutation_cap),
+        "ListMembers",
+        |outcome| match outcome {
+            Outcome::MembersListed(names) => Some(names.clone()),
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// Ask the evaluator to assign an ID to a member of a composite.
+async fn assign_member_id(
+    dispatch: &impl Dispatch,
+    id: Id<CompositeType>,
+    name: String,
+) -> Result<impl Future<Output = Result<Id<AnyType>>> + 'static> {
+    request(
+        dispatch,
+        Goal::AssignMemberId(id, name),
+        "AssignMemberId",
+        |outcome| match outcome {
+            Outcome::MemberIdAssigned(id) => Some(*id),
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// Ask the evaluator to load a member of a composite.
+///
+/// Which members exist can itself depend on a resource output. Given a
+/// `mutation_cap`, that resource is applied until the member is known, so the
+/// answer is always `Ok`. Without one, that resource stays unapplied, so the
+/// answer is the `Err` structural dependency, which each caller reports in its
+/// own terms.
+pub(crate) async fn load_member(
+    dispatch: &impl Dispatch,
+    id: Id<CompositeType>,
+    path: MemberPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<
+    impl Future<Output = Result<std::result::Result<ComponentHandle, StructuralDependency>>> + 'static,
+> {
+    request(
+        dispatch,
+        Goal::LoadMember(id, path, mutation_cap),
+        "LoadMember",
+        |outcome| match outcome {
+            Outcome::MemberLoaded(handle) => Some(handle.clone()),
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// The provider info of a resource that is to store state, or an error where
+/// its type does not store state.
+async fn get_resource_provider_info_for_state_resource(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: &ComponentPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<ResourceProviderInfo> {
+    let provider_info = get_resource_provider_info(dispatch, id, path.clone(), mutation_cap)
+        .await
+        .with_context(|| format!("Failed to get provider info for resource {}", path))?
+        .await?;
+    if !provider_info.provides_state {
+        anyhow::bail!(
+            "Resource {} is referenced in a `state` option, but resources of type '{}' do not store state. Reference a resource whose type sets `providesState = true` instead.",
+            path,
+            provider_info.resource_type
+        );
+    }
+    Ok(provider_info)
+}
+
+/// Ask the evaluator for a resource's provider info.
+pub(crate) async fn get_resource_provider_info(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: ComponentPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<impl Future<Output = Result<ResourceProviderInfo>> + 'static> {
+    request(
+        dispatch,
+        Goal::GetResourceProviderInfo(id, path, mutation_cap),
+        "GetResourceProviderInfo",
+        |outcome| match outcome {
+            Outcome::ResourceProviderInfo(info) => Some(info.clone()),
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// Ask the evaluator which inputs a resource has.
+async fn list_resource_inputs(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: ComponentPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<impl Future<Output = Result<Vec<String>>> + 'static> {
+    request(
+        dispatch,
+        Goal::ListResourceInputs(id, path, mutation_cap),
+        "ListResourceInputs",
+        |outcome| match outcome {
+            Outcome::ResourceInputsListed(names) => Some(names.clone()),
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// Ask the evaluator for the value of one resource input.
+async fn get_resource_input_value(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: ComponentPath,
+    input_name: String,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<impl Future<Output = Result<Value>> + 'static> {
+    request(
+        dispatch,
+        Goal::GetResourceInputValue(id, path, input_name, mutation_cap),
+        "GetResourceInputValue",
+        |outcome| match outcome {
+            Outcome::ResourceInputValue(value) => Some(value.clone()),
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// Apply a resource, and ask for it as the provider left it.
+async fn apply_resource(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: ComponentPath,
+    mutation_cap: MutationCapability,
+) -> Result<impl Future<Output = Result<nixops4_resource::schema::v0::ExtantResource>> + 'static> {
+    request(
+        dispatch,
+        Goal::ApplyResource(id, path, mutation_cap),
+        "ApplyResource",
+        |outcome| match outcome {
+            Outcome::ResourceOutputs(resource) => Some(resource.clone()),
+            _ => None,
+        },
+    )
+    .await
+}
+
+/// Run a state resource, so that the state it holds can be read and written.
+pub(crate) async fn run_state(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: ComponentPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<impl Future<Output = Result<Arc<crate::state::StateHandle>>> + 'static> {
+    request(
+        dispatch,
+        Goal::RunState(id, path, mutation_cap),
+        "RunState",
+        |outcome| match outcome {
+            Outcome::RunState(handle) => Some(handle.clone()),
+            _ => None,
+        },
+    )
+    .await
+}
+
+async fn request_resource_input_values(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: ComponentPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<BTreeMap<String, impl Future<Output = Result<Value>> + 'static>> {
+    let names = list_resource_inputs(dispatch, id, path.clone(), mutation_cap)
+        .await?
+        .await?;
+
+    let mut value_futs = BTreeMap::new();
+    for name in names {
+        let value_fut =
+            get_resource_input_value(dispatch, id, path.clone(), name.clone(), mutation_cap)
+                .await?;
+        value_futs.insert(name, value_fut);
+    }
+    Ok(value_futs)
+}
+
+/// Build an `ExtantResource` from the deployment's declaration alone: no
+/// output properties and no private state.
+pub(crate) fn declared_resource(
+    resource_type: String,
+    inputs: serde_json::Map<String, Value>,
+) -> nixops4_resource::schema::v0::ExtantResource {
+    nixops4_resource::schema::v0::ExtantResource {
+        type_: nixops4_resource::schema::v0::ResourceType(resource_type),
+        input_properties: nixops4_resource::schema::v0::InputProperties(inputs),
+        output_properties: None,
+        private_state: nixops4_resource::schema::v0::PrivateState::NONE,
+    }
+}
+
+/// Load a member, turning a structural dependency into a normal error.
+pub(crate) async fn load_member_resolved(
+    dispatch: &impl Dispatch,
+    composite_id: Id<CompositeType>,
+    path: MemberPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<ComponentHandle> {
+    let member_path = path.as_path().clone();
+    match load_member(dispatch, composite_id, path, mutation_cap)
+        .await?
+        .await
+        .with_context(|| format!("Error while loading member '{}'", member_path))?
+    {
+        Ok(handle) => Ok(handle),
+        Err(dep) => Err(dep.into_error(&member_path)),
+    }
+}
+
+/// Open the state resource referenced by the resource declaration under
+/// `resource_path`, and read what it records about `resource_path`.
+///
+/// With a `mutation_cap` the state resource is applied before it is opened,
+/// because a state resource is a resource like any other and may not exist
+/// yet, or need to be updated.
+pub(crate) async fn tracking(
+    dispatch: &impl Dispatch,
+    resource_path: &ComponentPath,
+    provider_info: &ResourceProviderInfo,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<Tracking> {
+    let state_resource_path = match &provider_info.state {
+        Some(path) => path,
+        None => return Ok(Tracking::Untracked),
+    };
+
+    let state_resource_id = resolve_resource_path(dispatch, state_resource_path)
+        .await
+        .with_context(|| {
+            format!(
+                "Invalid state reference '{}' for resource {}",
+                state_resource_path, resource_path
+            )
+        })?;
+
+    let handle = run_state(
+        dispatch,
+        state_resource_id,
+        state_resource_path.clone(),
+        mutation_cap,
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "Failed to start state provider '{}' for resource {}",
+            state_resource_path, resource_path
+        )
+    })?
+    .await?;
+
+    let state_path = state_resource_path.clone();
+    Ok(match handle.recorded(resource_path).await {
+        Some(recorded) => Tracking::Recorded {
+            state_path,
+            handle,
+            recorded,
+        },
+        None => Tracking::Unrecorded { state_path, handle },
+    })
+}
+
+/// Refuse a record of a resource that the declaration now gives another type.
+fn check_recorded_type(
+    recorded: &crate::state::ResourceState,
+    declaration: &ResourceProviderInfo,
+) -> Result<()> {
+    if recorded.type_ != declaration.resource_type {
+        bail!(
+            "Resource type change is not supported: {} != {}",
+            recorded.type_,
+            declaration.resource_type
+        );
+    }
+    Ok(())
+}
+
+/// A path with a parent, so it names a member of the composite at that parent.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct MemberPath(ComponentPath);
+
+impl MemberPath {
+    /// `None` when `path` is the root, `Some(path)` otherwise.
+    pub(crate) fn from_path(path: ComponentPath) -> Option<Self> {
+        path.parent().is_some().then_some(Self(path))
+    }
+
+    /// Construct the path of `name` in `parent`.
+    pub(crate) fn new(parent: &ComponentPath, name: String) -> Self {
+        Self(parent.child(name))
+    }
+
+    /// The composite that holds the member, and its name in it.
+    fn split(&self) -> (ComponentPath, &str) {
+        self.0.parent().expect("a MemberPath has a parent")
+    }
+
+    /// The member's name in the composite that holds it; last item of the path.
+    pub(crate) fn name(&self) -> &str {
+        let (_, name) = self.split();
+        name
+    }
+
+    /// The path itself. A `MemberPath` is a `ComponentPath`.
+    pub(crate) fn as_path(&self) -> &ComponentPath {
+        &self.0
+    }
+}
+
+/// Why resolving a path to a resource failed.
+///
+/// How these should be handled is context dependent, so the lack of a `Display` impl is intentional.
+pub(crate) enum ResourceResolutionError {
+    /// The path names a composite.
+    Composite,
+    /// Not enough info (yet?). Something in the evaluation needs output information, blocking resource resolution.
+    /// E.g. the set of members in a parent is based on some other resource's outputs.
+    Dependency(StructuralDependency),
+}
+
+impl ResourceResolutionError {
+    /// The message for a caller that has nothing more specific to say.
+    pub(crate) fn into_error(self, path: &ComponentPath) -> anyhow::Error {
+        match self {
+            ResourceResolutionError::Composite => {
+                anyhow::anyhow!("Expected resource at {}, but found composite", path)
+            }
+            ResourceResolutionError::Dependency(dep) => dep.into_error(path),
+        }
+    }
+}
+
+/// Resolve the resource that a member path names.
+pub(crate) async fn resolve_resource(
+    dispatch: &impl Dispatch,
+    path: &MemberPath,
+) -> Result<std::result::Result<Id<ResourceType>, ResourceResolutionError>> {
+    let (parent_path, _) = path.split();
+    let parent_id = resolve_composite_path(dispatch, parent_path).await?.await?;
+    let loaded = load_member(dispatch, parent_id, path.clone(), READ_ONLY).await?;
+    Ok(into_resource(loaded.await?))
+}
+
+/// Check the type of a ComponentHandle
+fn into_resource(
+    loaded: std::result::Result<ComponentHandle, StructuralDependency>,
+) -> std::result::Result<Id<ResourceType>, ResourceResolutionError> {
+    match loaded {
+        Ok(ComponentHandle::Resource(id)) => Ok(id),
+        Ok(ComponentHandle::Composite(_)) => Err(ResourceResolutionError::Composite),
+        Err(dep) => Err(ResourceResolutionError::Dependency(dep)),
+    }
+}
+
+/// Resolve a resource path. If successful and it looks like a resource,
+/// return the typed `Id<ResourceType>` for it.
+pub(crate) async fn resolve_resource_path(
+    dispatch: &impl Dispatch,
+    resource_path: &ComponentPath,
+) -> Result<Id<ResourceType>> {
+    let resource_path = MemberPath::from_path(resource_path.clone())
+        .context("Cannot get resource ID for root path")?;
+    let (parent_path, _) = resource_path.split();
+    let parent_id = resolve_composite_path(dispatch, parent_path).await?.await?;
+    // Resolving the parent loads a member for each ancestor, and puts its
+    // own context on those, so this context covers this load alone.
+    let loaded = load_member(dispatch, parent_id, resource_path.clone(), READ_ONLY)
+        .await?
+        .await
+        .with_context(|| format!("Error while loading member '{}'", resource_path.as_path()))?;
+    into_resource(loaded).map_err(|e| e.into_error(resource_path.as_path()))
+}
+
+/// Ask the provider to destroy the resource, and drop the record of it.
+///
+/// Takes a [`MutationCapability`] for the destroy operation only.
+pub(crate) async fn destroy_and_forget(
+    resource_path: &ComponentPath,
+    extant_resource: nixops4_resource::schema::v0::ExtantResource,
+    state_handle: Option<Arc<crate::state::StateHandle>>,
+    mut resource_provider: nixops4_resource_runner::ResourceProviderClient,
+    _cap: MutationCapability,
+) -> Result<()> {
+    let destroyed = resource_provider
+        .destroy(extant_resource)
+        .await
+        .with_context(|| format!("Failed to destroy resource {}", resource_path));
+
+    // Drop the record as soon as the provider says the resource is gone, same
+    // as apply. Waiting for the exit status would leave a record of a resource
+    // that is gone when the provider exits with a failure, and that takes a
+    // second destroy to clear.
+    // TODO: record the intent before the removal runs, so that an interruption
+    //   (of any kind) leaves a trace, and if we wait for the write, we may
+    //   detect some state write failures and avoid going out of sync by failing
+    //   before the actual destroy.
+    let removed = match (&destroyed, state_handle) {
+        (Ok(()), Some(state_handle)) => state_handle
+            .record_resource_destroy_event(resource_path)
+            .await
+            .with_context(|| {
+                format!(
+                    "Resource {} was destroyed, but this could not be recorded. \
+                     You may run nixops4 resource destroy again to record its removal. \
+                     Until the state is updated, nixops4 apply will incorrectly \
+                     assume the resource is present the way it was before.",
+                    resource_path
+                )
+            }),
+        _ => Ok(()),
+    };
+
+    // Closed on both paths, because a provider that refused the destroy still
+    // has to shut down.
+    let closed = resource_provider
+        .close_wait()
+        .await
+        .context("Failed to close resource provider")
+        .and_then(|status| {
+            if status.success() {
+                Ok(())
+            } else {
+                bail!("Resource provider exited with {}", status)
+            }
+        });
+
+    destroyed?;
+    removed?;
+    closed?;
+
+    Ok(())
+}
+
+/// Retrieve what we know about a resource without applying it.
+/// If tracked, return the state resource too.
+/// Error if tracked but unrecorded, or the declared type changed.
+pub(crate) async fn unapplied_resource(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: &ComponentPath,
+    provider_info: &ResourceProviderInfo,
+) -> Result<(
+    nixops4_resource::schema::v0::ExtantResource,
+    Option<Arc<crate::state::StateHandle>>,
+)> {
+    match tracking(dispatch, path, provider_info, READ_ONLY).await? {
+        Tracking::Recorded {
+            state_path: _,
+            recorded,
+            handle,
+        } => {
+            check_recorded_type(&recorded, provider_info)?;
+            Ok((recorded.to_extant_resource(), Some(handle)))
+        }
+
+        // It might not be entirely impossible to do something here, but
+        // it would usually be up to the caller to make something out of this
+        // situation.
+        // Fundamentally the private state and outputs are not known yet, but
+        // either the caller could tolerate that and work with what it can get
+        // or maybe a Read operation is viable. Not sure.
+        //
+        // In particular a state resource implementation might be possible to
+        // work with, without having to apply.
+        // It might be able to do `state_*` operations without a full `apply`?
+        Tracking::Unrecorded {
+            state_path,
+            handle: _,
+        } => bail!(
+            "Resource {} has no live record in {} to work from.",
+            path,
+            state_path
+        ),
+
+        // Stateless provides imperfect information but is workable; see
+        // "Changing a Declaration" in doc/manual/src/concept/resource.md.
+        Tracking::Untracked => {
+            let inputs = gather_resource_inputs(dispatch, id, path.clone(), READ_ONLY)
+                .await?
+                .await
+                .with_context(|| format!("Failed to get the inputs of {}", path))?;
+
+            Ok((
+                declared_resource(provider_info.resource_type.clone(), inputs),
+                None,
+            ))
+        }
+    }
+}
+
+/// Ask the evaluator for all of a resource's input values.
+pub(crate) async fn gather_resource_inputs(
+    dispatch: &impl Dispatch,
+    id: Id<ResourceType>,
+    path: ComponentPath,
+    mutation_cap: Option<MutationCapability>,
+) -> Result<impl Future<Output = Result<serde_json::Map<String, Value>>> + 'static> {
+    let value_futs = request_resource_input_values(dispatch, id, path, mutation_cap).await?;
+
+    Ok(async move {
+        let mut inputs = serde_json::Map::new();
+        for (name, value_fut) in value_futs {
+            let value = value_fut
+                .await
+                .with_context(|| format!("Failed to get resource input '{}'", name))?;
+            inputs.insert(name, value);
+        }
+        Ok(inputs)
+    })
+}
+
+/// Ask the evaluator to resolve a component path to a composite ID.
+pub(crate) async fn resolve_composite_path(
+    dispatch: &impl Dispatch,
+    path: ComponentPath,
+) -> Result<impl Future<Output = Result<Id<CompositeType>>> + 'static> {
+    request(
+        dispatch,
+        Goal::ResolveCompositePath(path),
+        "ResolveCompositePath",
+        |outcome| match outcome {
+            Outcome::CompositeResolved(id) => Some(*id),
+            _ => None,
+        },
+    )
+    .await
 }
 
 fn indented_json(v: &Value) -> String {

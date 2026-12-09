@@ -34,6 +34,13 @@ in
             type = types.str;
             description = ''
               The path to the file to create or manage.
+
+              If this file is untracked (no `state`), it is written on every apply, whatever is at the path.
+
+              If this file is tracked, by setting `state` to a state resource, then that resource records which file this is, and
+              - the file is only created when it has not been created before
+              - if you change the path, the file is moved to the new path, and
+              - in all cases, an unexpected pre-existing file at the (new) path is an error, and so is a file that has gone missing. A missing file is reported when the path or the contents change. An apply that changes neither sends no update at all, so it passes a missing file by: see [Skipping Unchanged Resources](../../concept/resource.md#skipping-unchanged-resources).
             '';
           };
           contents = mkOption {
@@ -116,6 +123,7 @@ in
         See also: [State](../../state/index.md), [State File Schema](../../schema/state-v0.md)
       '';
       requireState = false;
+      providesState = true;
       inputs = {
         options = {
           name = mkOption {
@@ -123,6 +131,17 @@ in
             description = ''
               The path to the JSON state file. This file will store the deployment state
               using a sequence of JSON Patch operations.
+
+              If this state file is untracked (no `state`), then
+              - the file will be created empty whenever it is missing
+              - if you change the path, a new state is created empty, and the old state file remains.
+
+              If this state file is tracked, by setting `state` to some other state resource, then that resource is used to manage this state file accordingly:
+              - the file is only created when it has not been created before
+              - if you change the path, the existing state persisted by this resource will be moved to this new location, and again
+              - in both cases, an unexpected pre-existing file at the (new) location is an error.
+
+              An error leaves the apply without this state file, so it does not touch any resources that need it for their `state` either.
             '';
           };
         };

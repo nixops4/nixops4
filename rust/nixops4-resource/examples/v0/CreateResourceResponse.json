@@ -6,5 +6,6 @@
         "ipv4": "198.51.100.11"
       }
     }
-  }
+  },
+  "privateState": null
 }

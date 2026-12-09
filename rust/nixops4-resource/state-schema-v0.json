@@ -16,10 +16,6 @@
     "StateEvent": {
       "type": "object",
       "properties": {
-        "index": {
-          "type": "integer",
-          "description": "The index of the event. This should be a monotonically increasing number that is used to order the events. A lack of monotonicity indicates concurrent operations that may need manual reconciliation."
-        },
         "meta": {
           "type": "object",
           "properties": {
@@ -40,7 +36,6 @@
         }
       },
       "required": [
-        "index",
         "meta",
         "patch"
       ]

@@ -4,6 +4,8 @@ A test resource that requires state persistence
 
 **State Required:** Yes
 
+**Stores State:** Yes
+
 ## Inputs
 
 ## inputs\.value {#inputs.value}

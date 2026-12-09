@@ -28,6 +28,7 @@
           {
             # Provider is defined at root level and inherited by all nested composites
             providers.local = inputs.nixops4.modules.nixops4Provider.local;
+            providers.fixture = inputs.nixops4.modules.nixops4Provider.fixture;
 
             members.myDeployment = {
               members.hello = {
@@ -142,6 +143,50 @@
                 };
               };
 
+            # A state file that is itself tracked, by another state file. It
+            # has a record of its own, so NixOps can tell a state that is
+            # gone from one that was never created, and the provider can
+            # move the file when the name changes.
+            members.trackedStateFile =
+              { members, ... }:
+              {
+                members.outerState = {
+                  type = providers.local.state_file;
+                  inputs.name = "tracked-outer-state.json";
+                };
+                members.innerState = {
+                  type = providers.local.state_file;
+                  state = members.outerState;
+                  inputs.name = import ./tracked-inner-name.nix;
+                };
+                members.thing = {
+                  type = providers.local.memo;
+                  state = members.innerState;
+                  inputs.initialize_with = "tracked";
+                };
+              };
+
+            # As above, with a path that something else holds, so that the
+            # create of a tracked state file refuses it.
+            members.trackedStateFileTaken =
+              { members, ... }:
+              {
+                members.outerState = {
+                  type = providers.local.state_file;
+                  inputs.name = "taken-outer-state.json";
+                };
+                members.innerState = {
+                  type = providers.local.state_file;
+                  state = members.outerState;
+                  inputs.name = "tracked-taken-state.json";
+                };
+                members.thing = {
+                  type = providers.local.memo;
+                  state = members.innerState;
+                  inputs.initialize_with = "taken";
+                };
+              };
+
             # As above, but the state provider depends on a stateful resource.
             members.stateDumpDepStateful =
               { members, ... }:
@@ -158,6 +203,14 @@
                 members.state = {
                   type = providers.local.state_file;
                   inputs.name = members.upstream.outputs.value;
+                };
+                # Tracked in `state`, so that a dump of `state` has a record
+                # to show, which tells it apart from the other state file
+                # here and from a state file that is not there at all.
+                members.leaf = {
+                  type = providers.local.memo;
+                  state = members.state;
+                  inputs.initialize_with = "leaf-of-stateful";
                 };
               };
 
@@ -401,6 +454,46 @@
                 };
               };
 
+            # Test cases: an evaluation error in various places, to cover error reporting.
+            members.evalErrorInMember = {
+              members.bad = throw "boom-member";
+            };
+
+            members.evalErrorInType = {
+              members.bad = {
+                type = throw "boom-type";
+                inputs = { };
+              };
+            };
+
+            members.evalErrorInState = {
+              members.bad = {
+                type = providers.local.exec;
+                state = throw "boom-state";
+                inputs.executable = "true";
+                inputs.args = [ ];
+              };
+            };
+
+            members.evalErrorListMembers = {
+              members = throw "boom-list-members";
+            };
+
+            members.evalErrorInInputs = {
+              members.bad = {
+                type = providers.local.exec;
+                inputs = throw "boom-inputs";
+              };
+            };
+
+            members.evalErrorInInputValue = {
+              members.bad = {
+                type = providers.local.exec;
+                inputs.executable = throw "boom-input-value";
+                inputs.args = [ ];
+              };
+            };
+
             # Test case: state reference points to a composite instead of a resource.
             # This should trigger: "Expected resource at {path}, but found composite"
             members.statePointsToComposite = {
@@ -461,6 +554,316 @@
                 inputs.initialize_with = "will-fail";
               };
             };
+
+            # Test case: state reference names a resource whose type does not
+            # store state.
+            members.stateIsNotAStateResource = {
+              members.plainFile = {
+                type = providers.local.file;
+                inputs.name = "not-a-state-store.txt";
+                inputs.contents = "plain";
+              };
+
+              members.badResource = {
+                type = providers.local.memo;
+                state = [
+                  "stateIsNotAStateResource"
+                  "plainFile"
+                ]; # ERROR: a file does not store state!
+                inputs.initialize_with = "will-fail";
+              };
+            };
+
+            # Test case: editing the declaration of an untracked resource
+            # The previous name went unrecorded, so the apply cannot
+            # carry it over and leaves the old file behind.
+            members.renameDeployment =
+              { members, ... }:
+              {
+                members.untracked = {
+                  type = providers.local.file;
+                  inputs.name = import ./rename-stateless-name.nix;
+                  inputs.contents = "untracked";
+                };
+              };
+
+            # Test case: a state file that the test makes unwritable
+            members.unrecordableDeployment =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "unrecordable-state.json";
+                };
+
+                members.thing = {
+                  type = providers.local.file;
+                  state = members.state;
+                  inputs.name = "unrecordable-thing.txt";
+                  inputs.contents = "unrecordable";
+                };
+              };
+
+            # Applied by the test, so that the state file below exists and can
+            # be read. Its records are of this deployment's own resources.
+            members.unappliedStateSetup =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "unapplied-state-outer.json";
+                };
+
+                members.marker = {
+                  type = providers.local.memo;
+                  state = members.state;
+                  inputs.initialize_with = "marker";
+                };
+              };
+
+            # Test case: a tracked state resource that is never applied, so
+            # the state resource tracking it holds no record of it. Never
+            # applied by the test; `outerState` names the file that
+            # unappliedStateSetup wrote.
+            members.unappliedStateDeployment =
+              { members, ... }:
+              {
+                members.outerState = {
+                  type = providers.local.state_file;
+                  inputs.name = "unapplied-state-outer.json";
+                };
+
+                members.innerState = {
+                  type = providers.fixture.stateful_state_file;
+                  state = members.outerState;
+                  inputs.name = "unapplied-state-inner.json";
+                };
+              };
+
+            # Test case: editing the declaration of a tracked resource.
+            # The state records the previous name, so the provider can rename
+            # the file it already made.
+            members.renameTrackedDeployment =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "rename-tracked-state.json";
+                };
+
+                members.tracked = {
+                  type = providers.local.file;
+                  state = members.state;
+                  inputs.name = import ./rename-tracked-name.nix;
+                  inputs.contents = import ./rename-tracked-contents.nix;
+                };
+              };
+
+            # Test case: the destroy command
+            members.destroyDeployment =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "destroy-state.json";
+                };
+
+                members.doomed = {
+                  type = providers.fixture.stateful_state_file;
+                  state = members.state;
+                  inputs.name = "destroy-doomed.json";
+                };
+
+                members.scratch = {
+                  type = providers.local.file;
+                  inputs.name = "destroy-scratch.txt";
+                  inputs.contents = "scratch";
+                };
+
+                members.throwingInput = {
+                  type = providers.local.file;
+                  state = members.state;
+                  inputs.name = "destroy-throwing-input.txt";
+                  inputs.contents = import ./destroy-throwing-input.nix;
+                };
+
+                # A pair for the question of what a destroy evaluates. The
+                # record holds `dependent`'s inputs, so the test can destroy
+                # `source` first and still destroy `dependent` afterwards.
+                members.source = {
+                  type = providers.local.memo;
+                  state = members.state;
+                  inputs.initialize_with = "from-the-source";
+                };
+
+                members.dependent = {
+                  type = providers.local.file;
+                  state = members.state;
+                  inputs.name = "destroy-dependent.txt";
+                  inputs.contents = members.source.outputs.value;
+                };
+
+                # An untracked resource whose input comes from another
+                # untracked one, so that the test can show the destroy
+                # refusing what it cannot evaluate.
+                members.statelessSource = {
+                  type = providers.local.exec;
+                  inputs.executable = "echo";
+                  inputs.args = [
+                    "-n"
+                    "from-the-stateless-source"
+                  ];
+                };
+
+                members.statelessDependent = {
+                  type = providers.local.file;
+                  inputs.name = "destroy-stateless-dependent.txt";
+                  inputs.contents = members.statelessSource.outputs.stdout;
+                };
+
+                # Untracked, with its input from a tracked resource, so that
+                # the test can destroy it while that input comes from the
+                # record.
+                members.dependentOnRecorded = {
+                  type = providers.local.file;
+                  inputs.name = "destroy-dependent-on-recorded.txt";
+                  inputs.contents = members.source.outputs.value;
+                };
+
+                # Always fails to destroy, so the test can observe that
+                # and see the resource still in state.
+                members.stubborn = {
+                  type = providers.fixture.undestroyable;
+                  state = members.state;
+                };
+
+                # A pair for the question of which name a destroy acts on
+                # when the declaration changed after the apply. Their names
+                # come from files the test rewrites in between.
+                members.renamedTracked = {
+                  type = providers.fixture.stateful_state_file;
+                  state = members.state;
+                  inputs.name = import ./destroy-renamed-tracked-name.nix;
+                };
+
+                members.renamedStateless = {
+                  type = providers.local.file;
+                  inputs.name = import ./destroy-renamed-stateless-name.nix;
+                  inputs.contents = "renamed";
+                };
+
+                # A declaration whose type changes after the apply, so that
+                # the test can show a destroy refusing it. The type comes from
+                # a file the test rewrites in between.
+                members.retyped =
+                  let
+                    declaredType = import ./destroy-retyped-type.nix;
+                  in
+                  {
+                    type =
+                      if declaredType == "memo" then providers.local.memo else providers.fixture.stateful_state_file;
+                    state = members.state;
+                    inputs =
+                      if declaredType == "memo" then
+                        { initialize_with = "retyped"; }
+                      else
+                        { name = "destroy-retyped.json"; };
+                  };
+              };
+
+            # Test case: a state resource that is itself tracked.
+            # `innerState` declares `outerState` as its state, so NixOps
+            # has to apply `innerState` and record it in `outerState` before
+            # using it to store state itself.
+            members.nestedStateDeployment =
+              { members, ... }:
+              {
+                members.outerState = {
+                  type = providers.local.state_file;
+                  inputs.name = "nested-state-outer.json";
+                };
+
+                members.innerState = {
+                  type = providers.fixture.stateful_state_file;
+                  state = members.outerState;
+                  inputs.name = "nested-state-inner.json";
+                  # Same value twice: innerState expects to be handed back what it wrote.
+                  inputs.new_private_state = "STATE_PRIVATE_V1";
+                  inputs.expect_own_private_state.value = "STATE_PRIVATE_V1";
+                };
+
+                members.thing = {
+                  type = providers.local.memo;
+                  state = members.innerState;
+                  inputs.initialize_with = "thing-v1";
+                };
+
+                # Destroyed by the test.
+                members.disposable = {
+                  type = providers.fixture.private_state_echo;
+                  state = members.innerState;
+                  inputs.new_private_state = "DISPOSABLE_PRIVATE_V1";
+                  # Asserted on destroy: the resource is handed the private
+                  # state it wrote when it was created.
+                  inputs.expected_prior.value = "DISPOSABLE_PRIVATE_V1";
+                };
+              };
+
+            # Test case: a stateless resource whose provider answers with
+            # private state, which NixOps4 has nowhere to keep.
+            members.discardedPrivateStateDeployment = {
+              members.thing = {
+                type = providers.fixture.stateless_private_state;
+                inputs.new_private_state = "DISCARDED_V1";
+              };
+            };
+
+            # Test case: private-state persistence.
+            # On first apply, private_state_echo stashes `new_private_state`
+            # as the resource's private state via the resource protocol's
+            # opaque `privateState` slot. On second apply (after changing
+            # `new_private_state`), the provider asserts the prior private
+            # state NixOps4 hands back equals `expected_prior`, so losing
+            # the value anywhere along the way surfaces as a provider
+            # diagnostic.
+            members.privateStateDeployment =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "private-state.json";
+                };
+
+                members.echo = {
+                  type = providers.fixture.private_state_echo;
+                  state = members.state;
+                  inputs.new_private_state = "PRIVATE_STATE_TOKEN";
+                };
+              };
+
+            # Test case: a state resource that refused the state event with an error,
+            # to test how this data loss situation is reported.
+            members.refusedStateEventDeployment =
+              { members, ... }:
+              {
+                members.outerState = {
+                  type = providers.local.state_file;
+                  inputs.name = "refused-state-outer.json";
+                };
+
+                members.state = {
+                  type = providers.fixture.stateful_state_file;
+                  state = members.outerState;
+                  inputs.name = "refused-state-inner.json";
+                  inputs.refuse_state_event = true;
+                };
+
+                members.thing = {
+                  type = providers.local.memo;
+                  state = members.state;
+                  inputs.initialize_with = "thing";
+                };
+              };
 
             # Test case: circular dependency between resources.
             # A's input depends on B's output, B's input depends on A's output.
