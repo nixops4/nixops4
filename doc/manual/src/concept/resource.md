@@ -17,6 +17,9 @@ A [_resource provider_](../resource-provider/index.md) implements the operations
 
 Some resources need to maintain state between deployments. For example, a resource that generates a unique ID or stores configuration that should persist across updates. Resource types can declare whether they require state management through the `requireState` field.
 
+Where a provider creates a new identity for the entity, such as a cloud instance id, it must often remember that identity in order to update, read or destroy the entity, which makes the resource stateful.
+A resource whose identity is in its inputs can work without state, albeit less controlled. For instance, the `file` resource only supports renames when its state is tracked.
+
 When a resource type has `requireState = true`:
 - The resource must specify a `state` handler (typically a reference to another resource that manages the state storage)
 - NixOps will validate that the state handler is properly configured
