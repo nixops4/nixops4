@@ -1,5 +1,6 @@
 use std::fs::OpenOptions;
 use std::io::{self, Write};
+use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -13,9 +14,46 @@ use state::{StateEvent, StateEventMeta, StateEventStream, StateHandle, WaitMonit
 
 struct LocalResourceProvider {}
 
+/// The path of a file that a resource manages. It is not empty, so that
+/// every operation has a file to work on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileName(String);
+
+impl<'de> Deserialize<'de> for FileName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        if name.is_empty() {
+            return Err(serde::de::Error::custom("the name must not be empty"));
+        }
+        Ok(FileName(name))
+    }
+}
+
+impl FileName {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn as_path(&self) -> &Path {
+        Path::new(&self.0)
+    }
+}
+
+impl std::fmt::Display for FileName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<Path> for FileName {
+    fn as_ref(&self) -> &Path {
+        self.as_path()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 struct FileInProperties {
-    name: String,
+    name: FileName,
     contents: String,
 }
 
@@ -49,7 +87,7 @@ struct MemoOutProperties {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 struct StateFileInProperties {
-    name: String,
+    name: FileName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -371,6 +409,29 @@ mod tests {
     use super::*;
     use nixops4_resource::framework::ResourceProvider;
     use std::io::Write;
+
+    #[tokio::test]
+    async fn create_with_an_empty_name_is_refused() {
+        let request = v0::CreateResourceRequest {
+            type_: v0::ResourceType("file".to_string()),
+            input_properties: v0::InputProperties(serde_json::Map::from_iter([
+                ("name".to_string(), serde_json::json!("")),
+                ("contents".to_string(), serde_json::json!("hi")),
+            ])),
+            is_stateful: false,
+        };
+
+        let err = LocalResourceProvider {}
+            .create(request)
+            .await
+            .expect_err("expected an error");
+
+        assert_eq!(
+            err.to_string(),
+            "Could not deserialize input properties for file resource"
+        );
+        assert_eq!(err.root_cause().to_string(), "the name must not be empty");
+    }
 
     #[tokio::test]
     async fn test_state_read_invalid_state_file() {
