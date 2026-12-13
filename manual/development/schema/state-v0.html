@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-4fb7ab15.js";
+            window.path_to_searchindex_js = "../searchindex-38642129.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-84dc87ff.js"></script>
@@ -195,34 +195,33 @@
 <ul>
 <li><a href="#oneOf_i0">1. Property <code>StateEvent</code></a>
 <ul>
-<li><a href="#oneOf_i0_index">1.1. Property <code>index</code></a></li>
-<li><a href="#oneOf_i0_meta">1.2. Property <code>meta</code></a>
+<li><a href="#oneOf_i0_meta">1.1. Property <code>meta</code></a>
 <ul>
-<li><a href="#oneOf_i0_meta_time">1.2.1. Property <code>time</code></a></li>
+<li><a href="#oneOf_i0_meta_time">1.1.1. Property <code>time</code></a></li>
 </ul>
 </li>
-<li><a href="#oneOf_i0_patch">1.3. Property <code>patch</code></a>
+<li><a href="#oneOf_i0_patch">1.2. Property <code>patch</code></a>
 <ul>
-<li><a href="#oneOf_i0_patch_items">1.3.1. patch items</a>
+<li><a href="#oneOf_i0_patch_items">1.2.1. patch items</a>
 <ul>
-<li><a href="#oneOf_i0_patch_items_oneOf_i0">1.3.1.1. Property <code>item 0</code></a>
+<li><a href="#oneOf_i0_patch_items_oneOf_i0">1.2.1.1. Property <code>item 0</code></a>
 <ul>
-<li><a href="#oneOf_i0_patch_items_oneOf_i0_path">1.3.1.1.1. Property <code>path</code></a></li>
-<li><a href="#oneOf_i0_patch_items_oneOf_i0_op">1.3.1.1.2. Property <code>op</code></a></li>
-<li><a href="#oneOf_i0_patch_items_oneOf_i0_value">1.3.1.1.3. Property <code>value</code></a></li>
+<li><a href="#oneOf_i0_patch_items_oneOf_i0_path">1.2.1.1.1. Property <code>path</code></a></li>
+<li><a href="#oneOf_i0_patch_items_oneOf_i0_op">1.2.1.1.2. Property <code>op</code></a></li>
+<li><a href="#oneOf_i0_patch_items_oneOf_i0_value">1.2.1.1.3. Property <code>value</code></a></li>
 </ul>
 </li>
-<li><a href="#oneOf_i0_patch_items_oneOf_i1">1.3.1.2. Property <code>item 1</code></a>
+<li><a href="#oneOf_i0_patch_items_oneOf_i1">1.2.1.2. Property <code>item 1</code></a>
 <ul>
-<li><a href="#oneOf_i0_patch_items_oneOf_i1_path">1.3.1.2.1. Property <code>path</code></a></li>
-<li><a href="#oneOf_i0_patch_items_oneOf_i1_op">1.3.1.2.2. Property <code>op</code></a></li>
+<li><a href="#oneOf_i0_patch_items_oneOf_i1_path">1.2.1.2.1. Property <code>path</code></a></li>
+<li><a href="#oneOf_i0_patch_items_oneOf_i1_op">1.2.1.2.2. Property <code>op</code></a></li>
 </ul>
 </li>
-<li><a href="#oneOf_i0_patch_items_oneOf_i2">1.3.1.3. Property <code>item 2</code></a>
+<li><a href="#oneOf_i0_patch_items_oneOf_i2">1.2.1.3. Property <code>item 2</code></a>
 <ul>
-<li><a href="#oneOf_i0_patch_items_oneOf_i2_path">1.3.1.3.1. Property <code>path</code></a></li>
-<li><a href="#oneOf_i0_patch_items_oneOf_i2_op">1.3.1.3.2. Property <code>op</code></a></li>
-<li><a href="#oneOf_i0_patch_items_oneOf_i2_from">1.3.1.3.3. Property <code>from</code></a></li>
+<li><a href="#oneOf_i0_patch_items_oneOf_i2_path">1.2.1.3.1. Property <code>path</code></a></li>
+<li><a href="#oneOf_i0_patch_items_oneOf_i2_op">1.2.1.3.2. Property <code>op</code></a></li>
+<li><a href="#oneOf_i0_patch_items_oneOf_i2_from">1.2.1.3.3. Property <code>from</code></a></li>
 </ul>
 </li>
 </ul>
@@ -284,26 +283,12 @@
 <tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
 </thead>
 <tbody>
-<tr><td>+ <a href="#oneOf_i0_index">index</a></td><td>integer</td><td>No</td><td>The index of the event. This should be a monotonically increasing number that is used to order the events. A lack of monotonicity indicates concurrent operations that may need manual reconciliation.</td></tr>
 <tr><td>+ <a href="#oneOf_i0_meta">meta</a></td><td>object</td><td>No</td><td>-</td></tr>
 <tr><td>+ <a href="#oneOf_i0_patch">patch</a></td><td>array</td><td>No</td><td>JSON Patch</td></tr>
 </tbody>
 </table>
 </div>
-<h4 id="11-property-index"><a class="header" href="#11-property-index"><a id="oneOf_i0_index"></a>1.1. Property <code>index</code></a></h4>
-<div class="table-wrapper">
-<table>
-<thead>
-<tr><th></th><th></th></tr>
-</thead>
-<tbody>
-<tr><td><strong>Type</strong></td><td><code>integer</code></td></tr>
-<tr><td><strong>Required</strong></td><td>Yes</td></tr>
-</tbody>
-</table>
-</div>
-<p><strong>Description:</strong> The index of the event. This should be a monotonically increasing number that is used to order the events. A lack of monotonicity indicates concurrent operations that may need manual reconciliation.</p>
-<h4 id="12-property-meta"><a class="header" href="#12-property-meta"><a id="oneOf_i0_meta"></a>1.2. Property <code>meta</code></a></h4>
+<h4 id="11-property-meta"><a class="header" href="#11-property-meta"><a id="oneOf_i0_meta"></a>1.1. Property <code>meta</code></a></h4>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -327,7 +312,7 @@
 </tbody>
 </table>
 </div>
-<h5 id="121-property-time"><a class="header" href="#121-property-time"><a id="oneOf_i0_meta_time"></a>1.2.1. Property <code>time</code></a></h5>
+<h5 id="111-property-time"><a class="header" href="#111-property-time"><a id="oneOf_i0_meta_time"></a>1.1.1. Property <code>time</code></a></h5>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -341,7 +326,7 @@
 </table>
 </div>
 <p><strong>Description:</strong> The time at which the event occurred.</p>
-<h4 id="13-property-patch"><a class="header" href="#13-property-patch"><a id="oneOf_i0_patch"></a>1.3. Property <code>patch</code></a></h4>
+<h4 id="12-property-patch"><a class="header" href="#12-property-patch"><a id="oneOf_i0_patch"></a>1.2. Property <code>patch</code></a></h4>
 <p><strong>Title:</strong> JSON Patch</p>
 <div class="table-wrapper">
 <table>
@@ -380,7 +365,7 @@
 </tbody>
 </table>
 </div>
-<h5 id="131-patch-items"><a class="header" href="#131-patch-items"><a id="oneOf_i0_patch_items"></a>1.3.1. patch items</a></h5>
+<h5 id="121-patch-items"><a class="header" href="#121-patch-items"><a id="oneOf_i0_patch_items"></a>1.2.1. patch items</a></h5>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -405,7 +390,7 @@
 </tbody>
 </table>
 </div>
-<h6 id="1311-property-item-0"><a class="header" href="#1311-property-item-0"><a id="oneOf_i0_patch_items_oneOf_i0"></a>1.3.1.1. Property <code>item 0</code></a></h6>
+<h6 id="1211-property-item-0"><a class="header" href="#1211-property-item-0"><a id="oneOf_i0_patch_items_oneOf_i0"></a>1.2.1.1. Property <code>item 0</code></a></h6>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -430,7 +415,7 @@
 </tbody>
 </table>
 </div>
-<p>####### <a id="oneOf_i0_patch_items_oneOf_i0_path"></a>1.3.1.1.1. Property <code>path</code></p>
+<p>####### <a id="oneOf_i0_patch_items_oneOf_i0_path"></a>1.2.1.1.1. Property <code>path</code></p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -454,7 +439,7 @@
 </tbody>
 </table>
 </div>
-<p>####### <a id="oneOf_i0_patch_items_oneOf_i0_op"></a>1.3.1.1.2. Property <code>op</code></p>
+<p>####### <a id="oneOf_i0_patch_items_oneOf_i0_op"></a>1.2.1.1.2. Property <code>op</code></p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -473,7 +458,7 @@
 <li>“replace”</li>
 <li>“test”</li>
 </ul>
-<p>####### <a id="oneOf_i0_patch_items_oneOf_i0_value"></a>1.3.1.1.3. Property <code>value</code></p>
+<p>####### <a id="oneOf_i0_patch_items_oneOf_i0_value"></a>1.2.1.1.3. Property <code>value</code></p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -487,7 +472,7 @@
 </table>
 </div>
 <p><strong>Description:</strong> The value to add, replace or test.</p>
-<h6 id="1312-property-item-1"><a class="header" href="#1312-property-item-1"><a id="oneOf_i0_patch_items_oneOf_i1"></a>1.3.1.2. Property <code>item 1</code></a></h6>
+<h6 id="1212-property-item-1"><a class="header" href="#1212-property-item-1"><a id="oneOf_i0_patch_items_oneOf_i1"></a>1.2.1.2. Property <code>item 1</code></a></h6>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -511,7 +496,7 @@
 </tbody>
 </table>
 </div>
-<p>####### <a id="oneOf_i0_patch_items_oneOf_i1_path"></a>1.3.1.2.1. Property <code>path</code></p>
+<p>####### <a id="oneOf_i0_patch_items_oneOf_i1_path"></a>1.2.1.2.1. Property <code>path</code></p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -525,7 +510,7 @@
 </table>
 </div>
 <p><strong>Description:</strong> A JSON Pointer path.</p>
-<p>####### <a id="oneOf_i0_patch_items_oneOf_i1_op"></a>1.3.1.2.2. Property <code>op</code></p>
+<p>####### <a id="oneOf_i0_patch_items_oneOf_i1_op"></a>1.2.1.2.2. Property <code>op</code></p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -542,7 +527,7 @@
 <ul>
 <li>“remove”</li>
 </ul>
-<h6 id="1313-property-item-2"><a class="header" href="#1313-property-item-2"><a id="oneOf_i0_patch_items_oneOf_i2"></a>1.3.1.3. Property <code>item 2</code></a></h6>
+<h6 id="1213-property-item-2"><a class="header" href="#1213-property-item-2"><a id="oneOf_i0_patch_items_oneOf_i2"></a>1.2.1.3. Property <code>item 2</code></a></h6>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -567,7 +552,7 @@
 </tbody>
 </table>
 </div>
-<p>####### <a id="oneOf_i0_patch_items_oneOf_i2_path"></a>1.3.1.3.1. Property <code>path</code></p>
+<p>####### <a id="oneOf_i0_patch_items_oneOf_i2_path"></a>1.2.1.3.1. Property <code>path</code></p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -581,7 +566,7 @@
 </table>
 </div>
 <p><strong>Description:</strong> A JSON Pointer path.</p>
-<p>####### <a id="oneOf_i0_patch_items_oneOf_i2_op"></a>1.3.1.3.2. Property <code>op</code></p>
+<p>####### <a id="oneOf_i0_patch_items_oneOf_i2_op"></a>1.2.1.3.2. Property <code>op</code></p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -599,7 +584,7 @@
 <li>“move”</li>
 <li>“copy”</li>
 </ul>
-<p>####### <a id="oneOf_i0_patch_items_oneOf_i2_from"></a>1.3.1.3.3. Property <code>from</code></p>
+<p>####### <a id="oneOf_i0_patch_items_oneOf_i2_from"></a>1.2.1.3.3. Property <code>from</code></p>
 <div class="table-wrapper">
 <table>
 <thead>

@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-4fb7ab15.js";
+            window.path_to_searchindex_js = "../searchindex-38642129.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-84dc87ff.js"></script>
@@ -233,7 +233,8 @@ Each line must contain a single JSON value, and be terminated with a newline cha
 // Response
 {
   "createResourceResponse": {
-    "outputProperties": { "value": "hello" }
+    "outputProperties": { "value": "hello" },
+    "privateState": null
   }
 }
 </code></pre>
@@ -248,17 +249,36 @@ Each line must contain a single JSON value, and be terminated with a newline cha
 <p>See <a href="../schema/resource-v0.html#11-property-createresourcerequest"><code>CreateResourceRequest</code></a> and <a href="../schema/resource-v0.html#21-property-createresourceresponse"><code>CreateResourceResponse</code></a> in the schema documentation.</p>
 <p><strong>Update</strong>: Modifies an existing stateful resource. The request includes:</p>
 <ul>
-<li><code>resource</code>: The current resource state (type, input properties, and output properties)</li>
+<li><code>resource</code>: The current resource state (type, input properties, output properties, and private state)</li>
 <li><code>inputProperties</code>: New configuration values</li>
 </ul>
 <p>See <a href="../schema/resource-v0.html#12-property-updateresourcerequest"><code>UpdateResourceRequest</code></a> and <a href="../schema/resource-v0.html#22-property-updateresourceresponse"><code>UpdateResourceResponse</code></a> in the schema documentation.</p>
+<p><strong>Destroy</strong>: Removes whatever the resource represents. The request includes:</p>
+<ul>
+<li><code>resource</code>: The resource as it was last recorded (type, input properties, output properties, and private state)</li>
+</ul>
+<p>What “as it was last recorded” amounts to depends on whether the resource is tracked, which also decides what an update can do; see <a href="../concept/resource.html#changing-a-declaration">Changing a Declaration</a>.
+For an untracked resource, <code>resource</code> contains the declared type and input properties, without output properties and with <code>privateState</code> of <code>null</code>.</p>
+<p>The response is empty: a provider reports failure by returning an error, not by answering with a field.
+A destroy is expected to succeed when there is nothing left to remove, so that destroying twice is not an error.</p>
+<p>A provider may refuse a destroy that would lose track of something.
+The <code>state_file</code> resource of the <code>local</code> provider does this: it refuses while the state file it would delete still records resources, so that those resources are not orphaned.</p>
+<p>See <a href="../schema/resource-v0.html#15-property-destroyresourcerequest"><code>DestroyResourceRequest</code></a> and <a href="../schema/resource-v0.html#25-property-destroyresourceresponse"><code>DestroyResourceResponse</code></a> in the schema documentation.</p>
+<h3 id="private-state"><a class="header" href="#private-state">Private State</a></h3>
+<p>Create and update responses carry a <code>privateState</code> value, which NixOps stores, for a resource that has a state, and hands back in the <code>resource</code> of every later request for that resource: update, destroy, and the state operations when the resource is itself a state resource.
+It is opaque to NixOps: see <a href="../concept/resource.html#provider-private-state">Provider-Private State</a> for what it is for.</p>
+<p>The field is required, and <code>null</code> says that the resource has none.
+Each response replaces what NixOps stores, so a provider that keeps private state returns it in every response, and one that answers <code>null</code> clears what it wrote before.
+A provider that needs private state declares <code>requireState = true</code>, and must raise an error when a create request has <code>isStateful</code> set to false.</p>
 <h3 id="state-operations"><a class="header" href="#state-operations">State Operations</a></h3>
 <p>Resources that provide state storage implement additional operations:</p>
 <p><strong>State Read</strong>: Retrieves the complete state managed by a state resource. The request includes:</p>
 <ul>
-<li><code>resource</code>: The state resource (type, input properties, and output properties)</li>
+<li><code>resource</code>: The state resource (type, input properties, output properties, and private state)</li>
 </ul>
-<p>The response contains the full state as a JSON object representing all managed resources.</p>
+<p>The response must contain the full state as a JSON object representing all managed resources, or <code>null</code> when the state resource does not exist, such as a state file that is not there.
+Some commands do not apply the deployment, but need to read the state anyway, and this <code>null</code> behavior lets the command distinguish between empty state, a missing state resource, and any other error.
+Responding with an error is the right call when the inputs show that the state cannot be created, such as a missing API authorization or a missing parent directory, which is different from “not there yet”.</p>
 <p><strong>State Event</strong>: Records a change event to the state. The request includes:</p>
 <ul>
 <li><code>resource</code>: The state resource</li>

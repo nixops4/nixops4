@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-4fb7ab15.js";
+            window.path_to_searchindex_js = "../searchindex-38642129.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-84dc87ff.js"></script>
@@ -255,6 +255,14 @@ nixops4-resource-runner update \
 </code></pre>
 <p>The <code>--stateful</code> flag indicates that state persistence will be provided to the resource. Resources that require state must fail if this flag is not set.</p>
 <p>See <a href="../cli/nixops4-resource-runner.html#nixops4-resource-runner-create"><code>nixops4-resource-runner create</code></a> and <a href="../cli/nixops4-resource-runner.html#nixops4-resource-runner-update"><code>nixops4-resource-runner update</code></a>.</p>
+<h3 id="example-destroying-a-resource"><a class="header" href="#example-destroying-a-resource">Example: Destroying a resource</a></h3>
+<pre><code class="language-bash">nixops4-resource-runner destroy \
+  --provider-exe nixops4-resources-local \
+  --type file \
+  --inputs-json '{"name": "test.txt", "contents": "Hello, world!"}' \
+  --outputs-json '{}'
+</code></pre>
+<p>See <a href="../cli/nixops4-resource-runner.html#nixops4-resource-runner-destroy"><code>nixops4-resource-runner destroy</code></a>.</p>
 <h3 id="example-testing-state-resources"><a class="header" href="#example-testing-state-resources">Example: Testing state resources</a></h3>
 <p>State resources provide persistent storage for resource state using JSON files and incremental updates via JSON Patch operations.</p>
 <h4 id="creating-a-state-file-resource"><a class="header" href="#creating-a-state-file-resource">Creating a state file resource</a></h4>

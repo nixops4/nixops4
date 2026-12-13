@@ -35,7 +35,7 @@
             const path_to_root = "../../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-4fb7ab15.js";
+            window.path_to_searchindex_js = "../../searchindex-38642129.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../../toc-84dc87ff.js"></script>
@@ -191,6 +191,15 @@ string</p>
 </ul>
 <h2 id="inputs.name"><a class="header" href="#inputs.name">inputs.name</a></h2>
 <p>The path to the file to create or manage.</p>
+<p>If this file is untracked (no <code>state</code>), it is written on every apply, whatever is at the path.</p>
+<p>If this file is tracked, by setting <code>state</code> to a state resource, then that enables the following behaviors:</p>
+<ul>
+<li>The file is only created when it has not been created before.</li>
+<li>If you change the path, the file is moved to the new path.</li>
+<li>In all cases, an unexpected pre-existing file at the (new) path is an error, and so is a file that has gone missing.</li>
+<li>A missing file is reported when the path or the contents change. An apply that changes neither input is skipped (as any resource would), so a removed file may go unnoticed. See <a href="../../concept/resource.html#skipping-unchanged-resources">Skipping Unchanged Resources</a>.</li>
+</ul>
+<p>Do not provide user inputs in <code>name</code>. Do not point <code>name</code> at a symlink; symlinks are currently handled inconsistently.</p>
 <p><em>Type:</em>
 string</p>
 <p><em>Declared by:</em></p>

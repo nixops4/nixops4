@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-4fb7ab15.js";
+            window.path_to_searchindex_js = "../searchindex-38642129.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-84dc87ff.js"></script>
@@ -385,6 +385,20 @@ inherited from provider</p>
 <ul>
 <li><a href="https://github.com/nixops4/nixops4/tree/main/nix/resourceType/resourceType.nix">nixops4/nix/resourceType/resourceType.nix</a></li>
 </ul>
+<h2 id="opt-providers._name_.resourceTypes._name_.providesState"><a class="header" href="#opt-providers._name_.resourceTypes._name_.providesState">providers.&lt;name&gt;.resourceTypes.&lt;name&gt;.providesState</a></h2>
+<p>Whether resources of this type can store the state of other resources,
+by implementing the state provider operations of the resource protocol.</p>
+<p>Resources that are used in the <code>state</code> option are required to have
+<code>providesState = true;</code>.</p>
+<p><em>Type:</em>
+boolean</p>
+<p><em>Default:</em></p>
+<pre><code class="language-nix">false
+</code></pre>
+<p><em>Declared by:</em></p>
+<ul>
+<li><a href="https://github.com/nixops4/nixops4/tree/main/nix/resourceType/resourceType.nix">nixops4/nix/resourceType/resourceType.nix</a></li>
+</ul>
 <h2 id="opt-providers._name_.resourceTypes._name_.requireState"><a class="header" href="#opt-providers._name_.resourceTypes._name_.requireState">providers.&lt;name&gt;.resourceTypes.&lt;name&gt;.requireState</a></h2>
 <p>Whether the resource requires state to be stored.</p>
 <p><em>Type:</em>
@@ -433,6 +447,17 @@ string</p>
 <p><em>Declared by:</em></p>
 <ul>
 <li><a href="https://github.com/nixops4/nixops4/tree/main/nix/provider/provider.nix">nixops4/nix/provider/provider.nix</a></li>
+</ul>
+<h2 id="opt-providesState"><a class="header" href="#opt-providesState">providesState</a></h2>
+<p>Whether this resource can be used for storing the state of other resources.</p>
+<p><em>Type:</em>
+boolean</p>
+<p><em>Default:</em></p>
+<pre><code class="language-nix">false
+</code></pre>
+<p><em>Declared by:</em></p>
+<ul>
+<li><a href="https://github.com/nixops4/nixops4/tree/main/nix/component/resource.nix">nixops4/nix/component/resource.nix</a></li>
 </ul>
 <h2 id="opt-requireState"><a class="header" href="#opt-requireState">requireState</a></h2>
 <p>Whether the resource requires state to be stored.</p>

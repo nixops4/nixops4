@@ -35,7 +35,7 @@
             const path_to_root = "../../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-4fb7ab15.js";
+            window.path_to_searchindex_js = "../../searchindex-38642129.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../../toc-84dc87ff.js"></script>
@@ -184,10 +184,17 @@ the state provider interface, allowing it to store state for other stateful reso
 enabling efficient updates and providing an audit trail of all state modifications.</p>
 <p>See also: <a href="../../state/index.html">State</a>, <a href="../../schema/state-v0.html">State File Schema</a></p>
 <p><strong>State Required:</strong> No</p>
+<p><strong>Stores State:</strong> Yes</p>
 <h2 id="inputs"><a class="header" href="#inputs">Inputs</a></h2>
 <h2 id="inputs.name"><a class="header" href="#inputs.name">inputs.name</a></h2>
 <p>The path to the JSON state file. This file will store the deployment state
 using a sequence of JSON Patch operations.</p>
+<p>If this state file is untracked (no <code>state</code>), then you need to manage it by hand:</p>
+<ul>
+<li>the file is opened wherever <code>name</code> points, and created empty if it is not there,</li>
+<li>if you change <code>name</code>, the file at the old path stays behind, and if a file already exists at the new path, it is used as it is.</li>
+</ul>
+<p>If this state file is tracked, by setting <code>state</code> to some other state resource, then its path behaves as a tracked <code>file</code>’s <code>name</code> does, and the state moves with it.</p>
 <p><em>Type:</em>
 string</p>
 <p><em>Declared by:</em></p>

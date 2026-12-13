@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-4fb7ab15.js";
+            window.path_to_searchindex_js = "../searchindex-38642129.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-84dc87ff.js"></script>
@@ -201,7 +201,8 @@
         "ipv4": "198.51.100.11"
       }
     }
-  }
+  },
+  "privateState": null
 }
 </code></pre>
 <!-- Section ends. This generated file start withs its own header: -->
@@ -230,6 +231,7 @@
 <li><a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_type">1.2.1.1.1. Property <code>type</code></a></li>
 <li><a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_inputProperties">1.2.1.1.2. Property <code>inputProperties</code></a></li>
 <li><a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_outputProperties">1.2.1.1.3. Property <code>outputProperties</code></a></li>
+<li><a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_privateState">1.2.1.1.4. Property <code>privateState</code></a></li>
 </ul>
 </li>
 <li><a href="#oneOf_i0_oneOf_i1_updateResourceRequest_inputProperties">1.2.1.2. Property <code>inputProperties</code></a></li>
@@ -285,6 +287,15 @@
 </li>
 </ul>
 </li>
+<li><a href="#oneOf_i0_oneOf_i4">1.5. Property <code>DestroyResourceRequest</code></a>
+<ul>
+<li><a href="#oneOf_i0_oneOf_i4_destroyResourceRequest">1.5.1. Property <code>destroyResourceRequest</code></a>
+<ul>
+<li><a href="#oneOf_i0_oneOf_i4_destroyResourceRequest_resource">1.5.1.1. Property <code>resource</code></a></li>
+</ul>
+</li>
+</ul>
+</li>
 </ul>
 </li>
 <li><a href="#oneOf_i1">2. Property <code>Response</code></a>
@@ -294,6 +305,7 @@
 <li><a href="#oneOf_i1_oneOf_i0_createResourceResponse">2.1.1. Property <code>createResourceResponse</code></a>
 <ul>
 <li><a href="#oneOf_i1_oneOf_i0_createResourceResponse_outputProperties">2.1.1.1. Property <code>outputProperties</code></a></li>
+<li><a href="#oneOf_i1_oneOf_i0_createResourceResponse_privateState">2.1.1.2. Property <code>privateState</code></a></li>
 </ul>
 </li>
 </ul>
@@ -303,6 +315,7 @@
 <li><a href="#oneOf_i1_oneOf_i1_updateResourceResponse">2.2.1. Property <code>updateResourceResponse</code></a>
 <ul>
 <li><a href="#oneOf_i1_oneOf_i1_updateResourceResponse_outputProperties">2.2.1.1. Property <code>outputProperties</code></a></li>
+<li><a href="#oneOf_i1_oneOf_i1_updateResourceResponse_privateState">2.2.1.2. Property <code>privateState</code></a></li>
 </ul>
 </li>
 </ul>
@@ -321,11 +334,16 @@
 </li>
 </ul>
 </li>
-<li><a href="#oneOf_i1_oneOf_i4">2.5. Property <code>ErrorResponse</code></a>
+<li><a href="#oneOf_i1_oneOf_i4">2.5. Property <code>DestroyResourceResponse</code></a>
 <ul>
-<li><a href="#oneOf_i1_oneOf_i4_errorResponse">2.5.1. Property <code>errorResponse</code></a>
+<li><a href="#oneOf_i1_oneOf_i4_destroyResourceResponse">2.5.1. Property <code>destroyResourceResponse</code></a></li>
+</ul>
+</li>
+<li><a href="#oneOf_i1_oneOf_i5">2.6. Property <code>ErrorResponse</code></a>
 <ul>
-<li><a href="#oneOf_i1_oneOf_i4_errorResponse_message">2.5.1.1. Property <code>message</code></a></li>
+<li><a href="#oneOf_i1_oneOf_i5_errorResponse">2.6.1. Property <code>errorResponse</code></a>
+<ul>
+<li><a href="#oneOf_i1_oneOf_i5_errorResponse_message">2.6.1.1. Property <code>message</code></a></li>
 </ul>
 </li>
 </ul>
@@ -382,6 +400,7 @@
 <tr><td><a href="#oneOf_i0_oneOf_i1">UpdateResourceRequest</a></td></tr>
 <tr><td><a href="#oneOf_i0_oneOf_i2">StateResourceEvent</a></td></tr>
 <tr><td><a href="#oneOf_i0_oneOf_i3">StateResourceReadRequest</a></td></tr>
+<tr><td><a href="#oneOf_i0_oneOf_i4">DestroyResourceRequest</a></td></tr>
 </tbody>
 </table>
 </div>
@@ -562,6 +581,7 @@
 <tr><td>+ <a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_type">type</a></td><td>string</td><td>No</td><td>Provider-defined resource type</td></tr>
 <tr><td>+ <a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_inputProperties">inputProperties</a></td><td>object</td><td>No</td><td>Input properties</td></tr>
 <tr><td>- <a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_outputProperties">outputProperties</a></td><td>object</td><td>No</td><td>Output properties</td></tr>
+<tr><td>+ <a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_privateState">privateState</a></td><td>object, array, string, number, boolean or null</td><td>No</td><td>Provider-owned private state</td></tr>
 </tbody>
 </table>
 </div>
@@ -622,6 +642,21 @@
 </tbody>
 </table>
 </div>
+<p>####### <a id="oneOf_i0_oneOf_i1_updateResourceRequest_resource_privateState"></a>1.2.1.1.4. Property <code>privateState</code></p>
+<p><strong>Title:</strong> Provider-owned private state</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object, array, string, number, boolean or null</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Defined in</strong></td><td>#/definitions/privateState</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> Arbitrary JSON value that NixOps4 stores as a black box, to hand it back between operations. <code>null</code> when the resource has no private state.</p>
 <h6 id="1212-property-inputproperties"><a class="header" href="#1212-property-inputproperties"><a id="oneOf_i0_oneOf_i1_updateResourceRequest_inputProperties"></a>1.2.1.2. Property <code>inputProperties</code></a></h6>
 <p><strong>Title:</strong> Input properties</p>
 <div class="table-wrapper">
@@ -1037,11 +1072,12 @@
 <tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
 </thead>
 <tbody>
-<tr><td>+ <a href="#oneOf_i0_oneOf_i3_stateResourceReadRequest">stateResourceReadRequest</a></td><td>object</td><td>No</td><td>-</td></tr>
+<tr><td>+ <a href="#oneOf_i0_oneOf_i3_stateResourceReadRequest">stateResourceReadRequest</a></td><td>object</td><td>No</td><td>Read the state contained by the state resource</td></tr>
 </tbody>
 </table>
 </div>
 <h5 id="141-property-stateresourcereadrequest"><a class="header" href="#141-property-stateresourcereadrequest"><a id="oneOf_i0_oneOf_i3_stateResourceReadRequest"></a>1.4.1. Property <code>stateResourceReadRequest</code></a></h5>
+<p><strong>Title:</strong> Read the state contained by the state resource</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1055,6 +1091,7 @@
 </tbody>
 </table>
 </div>
+<p><strong>Description:</strong> Read all state that the state resource contains. See “State Read” in doc/manual/src/resource-provider/interface.md.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1066,6 +1103,68 @@
 </table>
 </div>
 <h6 id="1411-property-resource"><a class="header" href="#1411-property-resource"><a id="oneOf_i0_oneOf_i3_stateResourceReadRequest_resource"></a>1.4.1.1. Property <code>resource</code></a></h6>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Not allowed</td></tr>
+<tr><td><strong>Same definition as</strong></td><td><a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource">resource</a></td></tr>
+</tbody>
+</table>
+</div>
+<h4 id="15-property-destroyresourcerequest"><a class="header" href="#15-property-destroyresourcerequest"><a id="oneOf_i0_oneOf_i4"></a>1.5. Property <code>DestroyResourceRequest</code></a></h4>
+<p><strong>Title:</strong> DestroyResourceRequest</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>No</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Any type allowed</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>+ <a href="#oneOf_i0_oneOf_i4_destroyResourceRequest">destroyResourceRequest</a></td><td>object</td><td>No</td><td>-</td></tr>
+</tbody>
+</table>
+</div>
+<h5 id="151-property-destroyresourcerequest"><a class="header" href="#151-property-destroyresourcerequest"><a id="oneOf_i0_oneOf_i4_destroyResourceRequest"></a>1.5.1. Property <code>destroyResourceRequest</code></a></h5>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Not allowed</td></tr>
+<tr><td><strong>Defined in</strong></td><td>#/definitions/DestroyResourceRequest</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>+ <a href="#oneOf_i0_oneOf_i4_destroyResourceRequest_resource">resource</a></td><td>object</td><td>No</td><td>-</td></tr>
+</tbody>
+</table>
+</div>
+<h6 id="1511-property-resource"><a class="header" href="#1511-property-resource"><a id="oneOf_i0_oneOf_i4_destroyResourceRequest_resource"></a>1.5.1.1. Property <code>resource</code></a></h6>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1103,7 +1202,8 @@
 <tr><td><a href="#oneOf_i1_oneOf_i1">UpdateResourceResponse</a></td></tr>
 <tr><td><a href="#oneOf_i1_oneOf_i2">StateResourceEventResponse</a></td></tr>
 <tr><td><a href="#oneOf_i1_oneOf_i3">StateResourceReadResponse</a></td></tr>
-<tr><td><a href="#oneOf_i1_oneOf_i4">ErrorResponse</a></td></tr>
+<tr><td><a href="#oneOf_i1_oneOf_i4">DestroyResourceResponse</a></td></tr>
+<tr><td><a href="#oneOf_i1_oneOf_i5">ErrorResponse</a></td></tr>
 </tbody>
 </table>
 </div>
@@ -1152,6 +1252,7 @@
 </thead>
 <tbody>
 <tr><td>+ <a href="#oneOf_i1_oneOf_i0_createResourceResponse_outputProperties">outputProperties</a></td><td>object</td><td>No</td><td>Output properties</td></tr>
+<tr><td>+ <a href="#oneOf_i1_oneOf_i0_createResourceResponse_privateState">privateState</a></td><td>object, array, string, number, boolean or null</td><td>No</td><td>Provider-owned private state</td></tr>
 </tbody>
 </table>
 </div>
@@ -1171,6 +1272,21 @@
 </table>
 </div>
 <p><strong>Description:</strong> The properties of the created resource. The resource provider may return additional properties that are not defined in the resource type schema. It is not recommended to return verbatim inputProperties here, because that invites a dependency on the provider for information that is already known, deteriorating the user experience; concurrency, completeness of plan, unnecessary strictness, etc.</p>
+<h6 id="2112-property-privatestate"><a class="header" href="#2112-property-privatestate"><a id="oneOf_i1_oneOf_i0_createResourceResponse_privateState"></a>2.1.1.2. Property <code>privateState</code></a></h6>
+<p><strong>Title:</strong> Provider-owned private state</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object, array, string, number, boolean or null</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Same definition as</strong></td><td><a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_privateState">privateState</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> Arbitrary JSON value that NixOps4 stores as a black box, to hand it back between operations. <code>null</code> when the resource has no private state.</p>
 <h4 id="22-property-updateresourceresponse"><a class="header" href="#22-property-updateresourceresponse"><a id="oneOf_i1_oneOf_i1"></a>2.2. Property <code>UpdateResourceResponse</code></a></h4>
 <p><strong>Title:</strong> UpdateResourceResponse</p>
 <div class="table-wrapper">
@@ -1216,6 +1332,7 @@
 </thead>
 <tbody>
 <tr><td>+ <a href="#oneOf_i1_oneOf_i1_updateResourceResponse_outputProperties">outputProperties</a></td><td>object</td><td>No</td><td>Output properties</td></tr>
+<tr><td>+ <a href="#oneOf_i1_oneOf_i1_updateResourceResponse_privateState">privateState</a></td><td>object, array, string, number, boolean or null</td><td>No</td><td>Provider-owned private state</td></tr>
 </tbody>
 </table>
 </div>
@@ -1235,6 +1352,21 @@
 </table>
 </div>
 <p><strong>Description:</strong> Arbitrary fields that make up the output properties. The set of fields is determined by the resource provider implementation. Unknown fields will be ignored by the Nix expressions.</p>
+<h6 id="2212-property-privatestate"><a class="header" href="#2212-property-privatestate"><a id="oneOf_i1_oneOf_i1_updateResourceResponse_privateState"></a>2.2.1.2. Property <code>privateState</code></a></h6>
+<p><strong>Title:</strong> Provider-owned private state</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object, array, string, number, boolean or null</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Same definition as</strong></td><td><a href="#oneOf_i0_oneOf_i1_updateResourceRequest_resource_privateState">privateState</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> Arbitrary JSON value that NixOps4 stores as a black box, to hand it back between operations. <code>null</code> when the resource has no private state.</p>
 <h4 id="23-property-stateresourceeventresponse"><a class="header" href="#23-property-stateresourceeventresponse"><a id="oneOf_i1_oneOf_i2"></a>2.3. Property <code>StateResourceEventResponse</code></a></h4>
 <p><strong>Title:</strong> StateResourceEventResponse</p>
 <div class="table-wrapper">
@@ -1323,7 +1455,7 @@
 <tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
 </thead>
 <tbody>
-<tr><td>+ <a href="#oneOf_i1_oneOf_i3_stateResourceReadResponse_state">state</a></td><td>object</td><td>No</td><td>State</td></tr>
+<tr><td>+ <a href="#oneOf_i1_oneOf_i3_stateResourceReadResponse_state">state</a></td><td>object or null</td><td>No</td><td>State</td></tr>
 </tbody>
 </table>
 </div>
@@ -1335,13 +1467,12 @@
 <tr><th></th><th></th></tr>
 </thead>
 <tbody>
-<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Type</strong></td><td><code>object or null</code></td></tr>
 <tr><td><strong>Required</strong></td><td>Yes</td></tr>
-<tr><td><strong>Additional properties</strong></td><td>Any type allowed</td></tr>
 </tbody>
 </table>
 </div>
-<p><strong>Description:</strong> The state of all the managed resources. This method is only implemented by resources that function as a state storage.</p>
+<p><strong>Description:</strong> The state of all the managed resources, or null when the state resource does not exist, such as a state file that is not there. This method is only implemented by resources that function as a state storage. See “State Read” in doc/manual/src/resource-provider/interface.md.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1352,7 +1483,45 @@
 </tbody>
 </table>
 </div>
-<h4 id="25-property-errorresponse"><a class="header" href="#25-property-errorresponse"><a id="oneOf_i1_oneOf_i4"></a>2.5. Property <code>ErrorResponse</code></a></h4>
+<h4 id="25-property-destroyresourceresponse"><a class="header" href="#25-property-destroyresourceresponse"><a id="oneOf_i1_oneOf_i4"></a>2.5. Property <code>DestroyResourceResponse</code></a></h4>
+<p><strong>Title:</strong> DestroyResourceResponse</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>No</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Any type allowed</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>+ <a href="#oneOf_i1_oneOf_i4_destroyResourceResponse">destroyResourceResponse</a></td><td>object</td><td>No</td><td>-</td></tr>
+</tbody>
+</table>
+</div>
+<h5 id="251-property-destroyresourceresponse"><a class="header" href="#251-property-destroyresourceresponse"><a id="oneOf_i1_oneOf_i4_destroyResourceResponse"></a>2.5.1. Property <code>destroyResourceResponse</code></a></h5>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Any type allowed</td></tr>
+<tr><td><strong>Defined in</strong></td><td>#/definitions/DestroyResourceResponse</td></tr>
+</tbody>
+</table>
+</div>
+<h4 id="26-property-errorresponse"><a class="header" href="#26-property-errorresponse"><a id="oneOf_i1_oneOf_i5"></a>2.6. Property <code>ErrorResponse</code></a></h4>
 <p><strong>Title:</strong> ErrorResponse</p>
 <div class="table-wrapper">
 <table>
@@ -1372,11 +1541,11 @@
 <tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
 </thead>
 <tbody>
-<tr><td>+ <a href="#oneOf_i1_oneOf_i4_errorResponse">errorResponse</a></td><td>object</td><td>No</td><td>An error response from the resource provider, indicating that the requested operation failed.</td></tr>
+<tr><td>+ <a href="#oneOf_i1_oneOf_i5_errorResponse">errorResponse</a></td><td>object</td><td>No</td><td>An error response from the resource provider, indicating that the requested operation failed.</td></tr>
 </tbody>
 </table>
 </div>
-<h5 id="251-property-errorresponse"><a class="header" href="#251-property-errorresponse"><a id="oneOf_i1_oneOf_i4_errorResponse"></a>2.5.1. Property <code>errorResponse</code></a></h5>
+<h5 id="261-property-errorresponse"><a class="header" href="#261-property-errorresponse"><a id="oneOf_i1_oneOf_i5_errorResponse"></a>2.6.1. Property <code>errorResponse</code></a></h5>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -1397,11 +1566,11 @@
 <tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
 </thead>
 <tbody>
-<tr><td>+ <a href="#oneOf_i1_oneOf_i4_errorResponse_message">message</a></td><td>string</td><td>No</td><td>A human-readable error message describing what went wrong.</td></tr>
+<tr><td>+ <a href="#oneOf_i1_oneOf_i5_errorResponse_message">message</a></td><td>string</td><td>No</td><td>A human-readable error message describing what went wrong.</td></tr>
 </tbody>
 </table>
 </div>
-<h6 id="2511-property-message"><a class="header" href="#2511-property-message"><a id="oneOf_i1_oneOf_i4_errorResponse_message"></a>2.5.1.1. Property <code>message</code></a></h6>
+<h6 id="2611-property-message"><a class="header" href="#2611-property-message"><a id="oneOf_i1_oneOf_i5_errorResponse_message"></a>2.6.1.1. Property <code>message</code></a></h6>
 <div class="table-wrapper">
 <table>
 <thead>
