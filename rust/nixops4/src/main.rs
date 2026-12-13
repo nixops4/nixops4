@@ -245,6 +245,14 @@ async fn dump_state(
                 format!("'{}' could not be read as a state provider", resource_path)
             })?;
 
+            if !state_handle.exists {
+                bail!(
+                    "State resource {} does not exist, so it contains no state. \
+                     Apply the deployment to create it.",
+                    resource_path
+                );
+            }
+
             // Read current state and serialize to JSON
             let state = state_handle.current.lock().await;
             let json = serde_json::to_string_pretty(&*state)

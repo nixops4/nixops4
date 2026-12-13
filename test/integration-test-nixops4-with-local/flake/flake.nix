@@ -604,6 +604,18 @@
                 };
               };
 
+            # Test case: `state dump` of a state resource that nothing has
+            # created. Its state file is used by no other case, so the dump
+            # finds it missing however the suite is ordered.
+            members.stateDumpMissing =
+              { members, ... }:
+              {
+                members.state = {
+                  type = providers.local.state_file;
+                  inputs.name = "state-dump-missing.json";
+                };
+              };
+
             # Applied by the test, so that the state file below exists and can
             # be read. It contains the state of this deployment's own resources.
             members.unappliedStateSetup =

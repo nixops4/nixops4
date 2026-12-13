@@ -96,6 +96,9 @@ pub struct StateHandle {
     pub current: Mutex<State>,
     pub state_provider_resource: v0::ExtantResource,
     pub state_provider: Arc<Mutex<ResourceProviderClient>>,
+    /// `false` where the provider reported that the state resource does not
+    /// exist, so `current` is the empty state that an apply would create.
+    pub exists: bool,
 }
 
 impl StateHandle {
@@ -111,6 +114,7 @@ impl StateHandle {
         // created, so no state from its provider means the state is gone.
         // An untracked one can be read before anything created it, so no
         // state means the empty state.
+        let exists = state.is_some();
         let state = match state {
             Some(state) => state,
             None if provider_info.state.is_some() => {
@@ -136,6 +140,7 @@ impl StateHandle {
             current: Mutex::new(state),
             state_provider: Arc::new(Mutex::new(provider)),
             state_provider_resource: resource.clone(),
+            exists,
         }))
     }
 

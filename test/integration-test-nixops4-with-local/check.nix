@@ -1368,6 +1368,27 @@ runCommand "itest-nixops4-with-local"
       rm -f unrecordable-state.json unrecordable-dump.json
     )
 
+    h1 "STATE DUMP OF A STATE RESOURCE THAT DOES NOT EXIST"
+    (
+      set -x
+      # The dump must say that the state resource does not exist, so that an
+      # empty output is not read as a deployment whose resources are gone.
+      [[ ! -e state-dump-missing.json ]]
+      (
+        set +e
+        nixops4 state dump stateDumpMissing.state --show-trace 2> state-dump-missing.log
+        exit_code=$?
+        if [ "$exit_code" -eq 0 ]; then
+          echo "FAIL: expected nonzero exit code" >&2
+          exit 1
+        fi
+      )
+      grep -F "State resource stateDumpMissing.state does not exist, so it contains no state. Apply the deployment to create it." state-dump-missing.log
+      # The read must not create the file.
+      [[ ! -e state-dump-missing.json ]]
+      mv state-dump-missing.log $out/logs/state-dump-missing.stderr
+    )
+
     h1 "READING A STATE RESOURCE THAT WAS NEVER APPLIED"
     (
       set -x
