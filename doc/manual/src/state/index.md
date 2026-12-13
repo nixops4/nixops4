@@ -5,7 +5,7 @@ Furthermore, state helps with the removal of resources whose declaration was del
 
 The storage of state information is handled by specialized resources that implement some extra operations.
 We refer to these as state provider resources.
-State provider resources implement additional operations ([`state_read` and `state_event`](../resource-provider/interface.md#state-operations)) beyond the standard create/update operations.
+State provider resources implement additional operations ([`state_read` and `state_event`](../resource-provider/interface.md#state-operations)) on top of the operations every resource implements.
 
 A state provider resource, like any other resource, may be stateful or stateless in terms of their own lifecycle.
 
@@ -26,13 +26,12 @@ The state file contains a sequence of JSON objects, each representing a state ev
 ```
 
 Each event includes:
-- `index`: Sequential event number starting from 0
 - `meta`: Event metadata including timestamp and operation details
 - `patch`: JSON Patch operations to apply to reconstruct the state
 
 State events use [JSON Patch (RFC 6902)](https://tools.ietf.org/html/rfc6902) operations to record incremental changes to the state. This enables efficient state updates and provides an audit trail of all state modifications.
 
-The first event, index 0, always initializes the state structure, as a matter of separation of concerns, and perhaps as a recognizable "file type marker", although we don't make exact promises about the precise contents of this first object.
+The first event always initializes the state structure, as a matter of separation of concerns, and perhaps as a recognizable "file type marker", although we don't make exact promises about the precise contents of this first object.
 
 After adding resources to the state, reading and resolving the state would return something like:
 

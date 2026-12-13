@@ -21,7 +21,6 @@ mod tests {
             assert_eq!(
                 _value,
                 StateEvent {
-                    index: 0,
                     meta: StateEventMeta {
                         time: chrono::DateTime::parse_from_rfc3339(
                             "2025-04-15T11:48:06.434450914Z"
@@ -44,7 +43,6 @@ mod tests {
         #[test]
         fn event_roundtrip_serialization() {
             let event = StateEvent {
-                index: 42,
                 meta: StateEventMeta {
                     time: chrono::Utc::now(),
                 },
@@ -55,7 +53,6 @@ mod tests {
             };
             let json = serde_json::to_string(&event).unwrap();
             let deserialized: StateEvent = serde_json::from_str(&json).unwrap();
-            assert_eq!(event.index, deserialized.index);
             assert_eq!(event.patch, deserialized.patch);
         }
     }

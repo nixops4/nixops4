@@ -99,6 +99,13 @@ in
         Whether the resource requires state to be stored.
       '';
     };
+    providesState = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Whether this resource can be used for storing the state of other resources.
+      '';
+    };
     state = mkOption {
       type = types.nullOr legacyResource;
       description = ''
@@ -134,6 +141,7 @@ in
         provider
         inputs
         outputsSkeleton
+        providesState
         ;
       state = if config.state == null then null else config.state.absoluteMemberPath;
       type = config.resourceType;

@@ -34,6 +34,16 @@ in
             type = types.str;
             description = ''
               The path to the file to create or manage.
+
+              If this file is untracked (no `state`), it is written on every apply, whatever is at the path.
+
+              If this file is tracked, by setting `state` to a state resource, then that enables the following behaviors:
+              - The file is only created when it has not been created before.
+              - If you change the path, the file is moved to the new path.
+              - In all cases, an unexpected pre-existing file at the (new) path is an error, and so is a file that has gone missing.
+              - A missing file is reported when the path or the contents change. An apply that changes neither input is skipped (as any resource would), so a removed file may go unnoticed. See [Skipping Unchanged Resources](../../concept/resource.md#skipping-unchanged-resources).
+
+              Do not provide user inputs in `name`. Do not point `name` at a symlink; symlinks are currently handled inconsistently.
             '';
           };
           contents = mkOption {
@@ -53,6 +63,8 @@ in
         Executes a command and captures its output.
 
         It is assumed to be idempotent.
+
+        Destroying an `exec` resource does not run a command.
       '';
       requireState = false;
       inputs = {
@@ -116,6 +128,7 @@ in
         See also: [State](../../state/index.md), [State File Schema](../../schema/state-v0.md)
       '';
       requireState = false;
+      providesState = true;
       inputs = {
         options = {
           name = mkOption {
@@ -123,6 +136,12 @@ in
             description = ''
               The path to the JSON state file. This file will store the deployment state
               using a sequence of JSON Patch operations.
+
+              If this state file is untracked (no `state`), then you need to manage it by hand:
+              - the file is opened wherever `name` points, and created empty if it is not there,
+              - if you change `name`, the file at the old path stays behind, and if a file already exists at the new path, it is used as it is.
+
+              If this state file is tracked, by setting `state` to some other state resource, then its path behaves as a tracked `file`'s `name` does, and the state moves with it.
             '';
           };
         };
