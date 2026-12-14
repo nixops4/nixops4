@@ -25,8 +25,8 @@
       "path": "/resources/myfile",
       "value": {
         "type": "file",
-        "inputProperties": {"name": "test.txt", "contents": "hello"},
-        "outputProperties": {}
+        "input_properties": {"name": "test.txt", "contents": "hello"},
+        "output_properties": {}
       }
     }
   ]

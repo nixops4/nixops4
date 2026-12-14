@@ -43,6 +43,9 @@ After adding resources to the state, reading and resolving the state would retur
 
 The state structure follows the [NixOps4 state schema](../schema/state-v0.md).
 
+One resource's state contains its type at its creation, its inputs at its creation or last update, and the provider's outputs for those inputs.
+Where the provider returned a non-null [`privateState`](../resource-provider/interface.md#private-state), the resource's state contains it as well, under `private_state`.
+
 ## Using state providers
 
 State providers are configured using the `state` attribute on stateful resources:

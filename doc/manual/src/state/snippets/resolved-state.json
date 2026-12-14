@@ -3,11 +3,11 @@
   "resources": {
     "myfile": {
       "type": "file",
-      "inputProperties": {
+      "input_properties": {
         "name": "test.txt",
         "contents": "hello"
       },
-      "outputProperties": {}
+      "output_properties": {}
     }
   },
   "deployments": {}

@@ -3,6 +3,9 @@
 {
   hello,
   jq,
+  jsonschema,
+  json-schema-catalog-rs,
+  jsonSchemaCatalogs,
   nixops4,
   runCommand,
   inputs,
@@ -35,6 +38,9 @@ runCommand "itest-nixops4-with-local"
     nativeBuildInputs = [
       nixops4
       jq
+      jsonschema
+      json-schema-catalog-rs
+      jsonSchemaCatalogs.json-patch-schemastore
       hello
       nix
       die
@@ -80,6 +86,12 @@ runCommand "itest-nixops4-with-local"
     mkdir -p $NIX_CONF_DIR
     echo 'extra-experimental-features = flakes nix-command' > $store_data/etc/nix.conf
     echo 'substituters =' >> $store_data/etc/nix.conf
+
+    # The state schema, with its JSON Patch references resolved, so that the
+    # cases below can validate a `nixops4 state dump` against it.
+    json-schema-catalog replace ${../../rust/nixops4-resource/state-schema-v0.json} \
+      > $TMPDIR/state-schema-v0.json
+    state_schema=$TMPDIR/state-schema-v0.json#/definitions/State
 
     cp -r --no-preserve=mode ${./flake}/ work
     cd work
@@ -490,6 +502,7 @@ runCommand "itest-nixops4-with-local"
         "ok"
       '
       nixops4 state dump nestedDeployment.parentState --show-trace > nested-state.json
+      jv "$state_schema" nested-state.json
       nix eval --impure --raw --expr "$nested_values_are_v1"
 
       echo "=== Testing state persistence in nested composites ==="
@@ -782,9 +795,10 @@ runCommand "itest-nixops4-with-local"
 
       test -f private-state.json
 
-      # The state must record the private-state blob under the resource
-      # entry, not just the input properties.
+      # The state must contain the private state under the resource, not only
+      # its input properties.
       nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump.json
+      jv "$state_schema" private-state-dump.json
       jq -e '.deployments.privateStateDeployment.resources.echo.private_state == "PRIVATE_STATE_TOKEN"' \
         private-state-dump.json
 

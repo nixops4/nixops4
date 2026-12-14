@@ -69,7 +69,7 @@ mod tests {
                 State {
                     resources: Default::default(),
                     type_: StateType::NixopsState,
-                    deployments: StateDeployments {},
+                    deployments: Default::default(),
                 }
             );
         }
@@ -79,7 +79,7 @@ mod tests {
             let state = State {
                 resources: Default::default(),
                 type_: StateType::NixopsState,
-                deployments: StateDeployments {},
+                deployments: Default::default(),
             };
             let json = serde_json::to_string(&state).unwrap();
             let deserialized: State = serde_json::from_str(&json).unwrap();
