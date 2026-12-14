@@ -482,12 +482,10 @@ fn state_records_any_resource(state: &Value, at: &str) -> Result<bool> {
 /// Anything that is not a state document is an error, not an empty document:
 /// this check is what stands between a destroy and an orphaned resource.
 ///
-/// It requires `resources` and `deployments` at every level, as nixops4
-/// writes them. nixops4's own reader defaults both keys, so this is the
-/// stricter of the two, on purpose: a document of a shape this does not
-/// recognise may record a resource that it would not find. `at` says which
-/// document, for the error messages; it reads inside the caller's own
-/// context, which names the file.
+/// It requires `resources` and `composites` at every level, the way nixops4 writes
+/// them: a document of another shape may record a resource outside these two
+/// keys. `at` says which document, for the error messages; it reads inside the
+/// caller's own context, which names the file.
 fn records_any_resource(state: &Value, at: &str) -> Result<bool> {
     let obj = state
         .as_object()
@@ -502,13 +500,13 @@ fn records_any_resource(state: &Value, at: &str) -> Result<bool> {
         return Ok(true);
     }
 
-    let deployments = obj
-        .get("deployments")
-        .with_context(|| format!("{} has no `deployments`", at))?
+    let composites = obj
+        .get("composites")
+        .with_context(|| format!("{} has no `composites`", at))?
         .as_object()
-        .with_context(|| format!("`deployments` of {} is not an object", at))?;
-    for (name, deployment) in deployments {
-        if records_any_resource(deployment, &format!("deployment {} of {}", name, at))? {
+        .with_context(|| format!("`composites` of {} is not an object", at))?;
+    for (name, composite) in composites {
+        if records_any_resource(composite, &format!("composite {} of {}", name, at))? {
             return Ok(true);
         }
     }
@@ -748,7 +746,7 @@ mod tests {
         let state = serde_json::json!({
             "_type": "nixopsState",
             "resources": {},
-            "deployments": { "dep": { "resources": {}, "deployments": {} } },
+            "composites": { "dep": { "resources": {}, "composites": {} } },
         });
         assert!(!records_any_resource(&state, "its state").unwrap());
     }
@@ -757,7 +755,7 @@ mod tests {
     fn records_any_resource_sees_a_top_level_resource() {
         let state = serde_json::json!({
             "resources": { "a": { "type": "file" } },
-            "deployments": {},
+            "composites": {},
         });
         assert!(records_any_resource(&state, "its state").unwrap());
     }
@@ -766,11 +764,11 @@ mod tests {
     fn records_any_resource_sees_a_deeply_nested_resource() {
         let state = serde_json::json!({
             "resources": {},
-            "deployments": { "dep": {
+            "composites": { "dep": {
                 "resources": {},
-                "deployments": { "inner": {
+                "composites": { "inner": {
                     "resources": { "thing": { "type": "memo" } },
-                    "deployments": {},
+                    "composites": {},
                 } },
             } },
         });
@@ -795,7 +793,7 @@ mod tests {
     #[test]
     fn records_any_resource_rejects_a_document_without_resources() {
         assert_eq!(
-            records_any_resource_error(&serde_json::json!({ "deployments": {} })),
+            records_any_resource_error(&serde_json::json!({ "composites": {} })),
             "its state has no `resources`"
         );
     }
@@ -809,29 +807,29 @@ mod tests {
     }
 
     #[test]
-    fn records_any_resource_rejects_a_document_without_deployments() {
+    fn records_any_resource_rejects_a_document_without_composites() {
         assert_eq!(
             records_any_resource_error(&serde_json::json!({ "resources": {} })),
-            "its state has no `deployments`"
+            "its state has no `composites`"
         );
     }
 
     #[test]
-    fn records_any_resource_rejects_deployments_that_are_not_an_object() {
+    fn records_any_resource_rejects_composites_that_are_not_an_object() {
         assert_eq!(
-            records_any_resource_error(&serde_json::json!({ "resources": {}, "deployments": 1 })),
-            "`deployments` of its state is not an object"
+            records_any_resource_error(&serde_json::json!({ "resources": {}, "composites": 1 })),
+            "`composites` of its state is not an object"
         );
     }
 
     #[test]
-    fn records_any_resource_names_the_nested_deployment_it_cannot_read() {
+    fn records_any_resource_names_the_nested_composite_it_cannot_read() {
         assert_eq!(
             records_any_resource_error(&serde_json::json!({
                 "resources": {},
-                "deployments": { "dep": [] },
+                "composites": { "dep": [] },
             })),
-            "deployment dep of its state is not an object"
+            "composite dep of its state is not an object"
         );
     }
 
@@ -846,7 +844,7 @@ mod tests {
     fn state_records_any_resource_rejects_a_document_of_another_type() {
         assert_eq!(
             state_records_any_resource_error(
-                &serde_json::json!({ "_type": "somethingElse", "resources": {}, "deployments": {} })
+                &serde_json::json!({ "_type": "somethingElse", "resources": {}, "composites": {} })
             ),
             "its state has _type somethingElse, and not nixopsState"
         );
@@ -856,7 +854,7 @@ mod tests {
     fn state_records_any_resource_rejects_a_document_without_the_marker() {
         assert_eq!(
             state_records_any_resource_error(
-                &serde_json::json!({ "resources": {}, "deployments": {} })
+                &serde_json::json!({ "resources": {}, "composites": {} })
             ),
             "its state has no `_type`, so it is not a nixops state"
         );
@@ -867,7 +865,7 @@ mod tests {
         let state = serde_json::json!({
             "_type": "nixopsState",
             "resources": { "a": { "type": "file" } },
-            "deployments": {},
+            "composites": {},
         });
         assert!(state_records_any_resource(&state, "its state").unwrap());
     }

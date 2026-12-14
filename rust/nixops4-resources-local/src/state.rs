@@ -235,7 +235,7 @@ mod tests {
         "patch": [
             {
                 "op": "add",
-                "value": { "_type": "nixopsState", "resources": {}, "deployments": {} },
+                "value": { "_type": "nixopsState", "resources": {}, "composites": {} },
                 "path": ""
             }
         ]
@@ -287,7 +287,7 @@ mod tests {
                         "output_properties": { }
                     }
                 },
-                "deployments": { }
+                "composites": { }
             })
         );
     }
@@ -370,7 +370,7 @@ mod tests {
                         value: serde_json::json!({
                             "_type": "nixopsState",
                             "resources": {},
-                            "deployments": {},
+                            "composites": {},
                         }),
                     },
                 )]),

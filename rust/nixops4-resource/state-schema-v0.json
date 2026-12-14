@@ -57,7 +57,7 @@
             "$ref": "#/definitions/ResourceState"
           }
         },
-        "deployments": {
+        "composites": {
           "description": "The state of the members that are composites, by their names.",
           "type": "object",
           "additionalProperties": {
@@ -68,7 +68,7 @@
       "required": [
         "_type",
         "resources",
-        "deployments"
+        "composites"
       ],
       "additionalProperties": false
     },
@@ -83,7 +83,7 @@
             "$ref": "#/definitions/ResourceState"
           }
         },
-        "deployments": {
+        "composites": {
           "description": "The state of the members that are composites, by their names.",
           "type": "object",
           "additionalProperties": {
@@ -93,7 +93,7 @@
       },
       "required": [
         "resources",
-        "deployments"
+        "composites"
       ],
       "additionalProperties": false
     },

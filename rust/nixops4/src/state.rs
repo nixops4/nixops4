@@ -41,10 +41,9 @@ where
 /// contains.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct CompositeState {
-    #[serde(default)]
+    // The schema requires both fields, so neither specifies a serde default.
     pub resources: BTreeMap<String, ResourceState>,
     /// The state of the members that are composites.
-    #[serde(default, rename = "deployments")]
     pub composites: BTreeMap<String, CompositeState>,
 }
 
@@ -280,17 +279,17 @@ fn update_resource_in_composite_state(
 
     let mut current = composite_state;
     for composite_name in &path_parts[..path_parts.len() - 1] {
-        // Ensure the `deployments` object exists
-        if current.get("deployments").is_none() {
-            current["deployments"] = serde_json::json!({});
+        if current.get("composites").is_none() {
+            current["composites"] = serde_json::json!({});
         }
-        current = &mut current["deployments"];
+        current = &mut current["composites"];
 
-        // Ensure this composite exists with proper structure
+        // Both keys, because `CompositeState` takes no serde default and the
+        // state has to read back as one.
         if current.get(composite_name).is_none() {
             current[composite_name] = serde_json::json!({
                 "resources": {},
-                "deployments": {}
+                "composites": {}
             });
         }
         current = &mut current[composite_name];
@@ -322,7 +321,7 @@ fn remove_resource_from_composite_state(
     let mut current = &mut *composite_state;
     for composite_name in &path_parts[..path_parts.len() - 1] {
         current = current
-            .get_mut("deployments")
+            .get_mut("composites")
             .and_then(|d| d.get_mut(composite_name))
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -396,7 +395,7 @@ mod tests {
 
         let expected = serde_json::json!({
             "resources": {},
-            "deployments": {
+            "composites": {
                 "composite1": {
                     "resources": {
                         "myresource": {
@@ -405,7 +404,7 @@ mod tests {
                             "output_properties": {}
                         }
                     },
-                    "deployments": {}
+                    "composites": {}
                 }
             }
         });
@@ -418,7 +417,7 @@ mod tests {
             "resources": {
                 "existing_root": {"type": "existing"}
             },
-            "deployments": {
+            "composites": {
                 "composite1": {
                     "resources": {
                         "existing_nested": {"type": "existing"}
@@ -448,7 +447,7 @@ mod tests {
             "resources": {
                 "existing_root": {"type": "existing"}
             },
-            "deployments": {
+            "composites": {
                 "composite1": {
                     "resources": {
                         "existing_nested": {"type": "existing"},
@@ -473,10 +472,10 @@ mod tests {
     fn test_update_resource_deep_nested_existing_partial_path() {
         let mut state = serde_json::json!({
             "resources": {},
-            "deployments": {
+            "composites": {
                 "level1": {
                     "resources": {"existing": {"type": "existing"}},
-                    "deployments": {
+                    "composites": {
                         "level2": {
                             "resources": {"deep_existing": {"type": "deep"}}
                         }
@@ -503,13 +502,13 @@ mod tests {
 
         let expected = serde_json::json!({
             "resources": {},
-            "deployments": {
+            "composites": {
                 "level1": {
                     "resources": {"existing": {"type": "existing"}},
-                    "deployments": {
+                    "composites": {
                         "level2": {
                             "resources": {"deep_existing": {"type": "deep"}},
-                            "deployments": {
+                            "composites": {
                                 "level3": {
                                     "resources": {
                                         "deep_new": {
@@ -518,7 +517,7 @@ mod tests {
                                             "output_properties": {}
                                         }
                                     },
-                                    "deployments": {}
+                                    "composites": {}
                                 }
                             }
                         }
@@ -552,10 +551,10 @@ mod tests {
 
         let expected = serde_json::json!({
             "resources": {"root_resource": {"type": "root"}},
-            "deployments": {
+            "composites": {
                 "new_branch": {
                     "resources": {},
-                    "deployments": {
+                    "composites": {
                         "new_subbranch": {
                             "resources": {
                                 "new_resource": {
@@ -564,7 +563,7 @@ mod tests {
                                     "output_properties": {}
                                 }
                             },
-                            "deployments": {}
+                            "composites": {}
                         }
                     }
                 }
@@ -577,7 +576,7 @@ mod tests {
     fn test_update_resource_overwrites_existing() {
         let mut state = serde_json::json!({
             "resources": {},
-            "deployments": {
+            "composites": {
                 "composite1": {
                     "resources": {
                         "target_resource": {"type": "old_type", "data": "old"}
@@ -606,7 +605,7 @@ mod tests {
 
         let expected = serde_json::json!({
             "resources": {},
-            "deployments": {
+            "composites": {
                 "composite1": {
                     "resources": {
                         "target_resource": {
@@ -649,7 +648,7 @@ mod tests {
             "resources": {
                 "target": {"type": "root"}
             },
-            "deployments": {
+            "composites": {
                 "composite1": {
                     "resources": {
                         "target": {"type": "test"},
@@ -671,7 +670,7 @@ mod tests {
             "resources": {
                 "target": {"type": "root"}
             },
-            "deployments": {
+            "composites": {
                 "composite1": {
                     "resources": {
                         "sibling": {"type": "sibling"}
@@ -715,7 +714,7 @@ mod tests {
             "resources": {
                 "target": {"type": "root"}
             },
-            "deployments": {}
+            "composites": {}
         });
 
         let resource_path = ComponentPath(vec!["composite1".to_string(), "target".to_string()]);

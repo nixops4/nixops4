@@ -135,7 +135,7 @@ nixops4-resource-runner create \
   --input-str name "deployment-state.json"
 ```
 
-This creates a JSON file with the initial state structure containing empty resources and deployments.
+This creates a `state_file` resource (initializing `deployment-state.json`).
 
 #### Reading state from a state resource
 

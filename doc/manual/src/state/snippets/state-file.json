@@ -9,7 +9,7 @@
       "value": {
         "_type": "nixopsState",
         "resources": {},
-        "deployments": {}
+        "composites": {}
       }
     }
   ]

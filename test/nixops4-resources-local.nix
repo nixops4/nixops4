@@ -263,7 +263,7 @@ runCommand "check-nixops4-resources-local"
 
     (set -x; jq -e '._type == "nixopsState"' state_read_initial.json)
     (set -x; jq -e '.resources == {}' state_read_initial.json)
-    (set -x; jq -e '.deployments == {}' state_read_initial.json)
+    (set -x; jq -e '.composites == {}' state_read_initial.json)
 
     # Test state_event - add a resource to the state
 

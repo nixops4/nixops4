@@ -32,7 +32,7 @@ mod tests {
                         path: PointerBuf::root(),
                         value: json!({
                             "_type": "nixopsState".to_string(),
-                            "deployments": { },
+                            "composites": { },
                             "resources": { }
                         })
                     })])
@@ -69,7 +69,7 @@ mod tests {
                 State {
                     resources: Default::default(),
                     type_: StateType::NixopsState,
-                    deployments: Default::default(),
+                    composites: Default::default(),
                 }
             );
         }
@@ -79,7 +79,7 @@ mod tests {
             let state = State {
                 resources: Default::default(),
                 type_: StateType::NixopsState,
-                deployments: Default::default(),
+                composites: Default::default(),
             };
             let json = serde_json::to_string(&state).unwrap();
             let deserialized: State = serde_json::from_str(&json).unwrap();
