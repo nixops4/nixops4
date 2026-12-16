@@ -28,8 +28,7 @@ pub(crate) async fn destroy_resource(
     application::with_eval(interrupt_state, options, |_, tasks| async move {
         if MemberPath::from_path(resource_path.clone()).is_none() {
             bail!(
-                "An empty path refers to the root deployment, not a resource; \
-                 specify a resource, e.g. 'myDeployment.myResource'"
+                "An empty path refers to the root, which is never a resource. Specify a non-empty path instead."
             );
         }
         let resource_id = resolve_resource_path(&tasks, &resource_path).await?;

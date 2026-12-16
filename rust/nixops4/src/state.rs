@@ -176,7 +176,7 @@ impl StateHandle {
 
         // Convert current deployment state to JSON
         let old_state = serde_json::to_value(&current_state.deployment)
-            .with_context(|| "Failed to serialize current deployment state")?;
+            .with_context(|| "Failed to serialize current state")?;
 
         let mut new_state = old_state.clone();
         mutate(&mut new_state)?;
@@ -206,7 +206,7 @@ impl StateHandle {
 
         // Update current state after successful patch application
         let new_deployment_state: DeploymentState = serde_json::from_value(new_state)
-            .with_context(|| "Failed to deserialize updated deployment state")?;
+            .with_context(|| "Failed to deserialize updated state")?;
         current_state.deployment = new_deployment_state;
 
         Ok(())
@@ -333,7 +333,7 @@ fn remove_resource_from_deployment_state(
             .and_then(|d| d.get_mut(deployment_name))
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "Deployment '{}' not found in state while removing resource {}",
+                    "Composite '{}' not found in state while removing resource {}",
                     deployment_name,
                     resource_path
                 )
@@ -726,7 +726,7 @@ mod tests {
         let result = remove_resource_from_deployment_state(&mut state, &resource_path);
         assert_eq!(
             result.unwrap_err().to_string(),
-            "Deployment 'deploy1' not found in state while removing resource deploy1.target"
+            "Composite 'deploy1' not found in state while removing resource deploy1.target"
         );
     }
 

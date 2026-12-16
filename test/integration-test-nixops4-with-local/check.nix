@@ -1223,7 +1223,7 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
       )
-      grep -F "An empty path refers to the root deployment, not a resource; specify a resource, e.g. 'myDeployment.myResource'" destroy-root-err.log
+      grep -F "An empty path refers to the root, which is never a resource. Specify a non-empty path instead." destroy-root-err.log
       mv destroy-root-err.log $out/logs/destroy-root.stderr
     )
 
@@ -1431,7 +1431,7 @@ runCommand "itest-nixops4-with-local"
       # First apply statefulDeployment so state exists
       nixops4 apply -v statefulDeployment --show-trace
 
-      h2 "Happy path: dump state of state-providing resource"
+      h2 "Happy path: dump state of state resource"
       nixops4 state dump statefulDeployment.state --show-trace > state-dump.json
       # Verify it's valid JSON with expected structure
       jq -e '._type == "nixopsState"' state-dump.json
@@ -1464,12 +1464,12 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
       )
-      grep -F "An empty path refers to the root deployment, not a resource; specify a state-providing resource, e.g. 'myDeployment.state'" state-dump-root-err.log
+      grep -F "An empty path refers to the root, which is never a resource. Specify a state resource instead." state-dump-root-err.log
       mv state-dump-root-err.log $out/logs/state-dump-root.stderr
 
-      h2 "CLI help accuracy: argument mentions state-providing resource"
+      h2 "CLI help accuracy: argument mentions state resource"
       nixops4 state dump --help > state-dump-help.txt
-      grep -F "state-providing resource" state-dump-help.txt
+      grep -F "Path to a state resource" state-dump-help.txt
 
       h2 "Error: structural dependency blocks state dump"
       (
@@ -1498,8 +1498,7 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
         set -e
-        grep -F "is a composite (deployment), not an individual resource" state-dump-composite-err.log
-        grep -F "state-providing resource" state-dump-composite-err.log
+        grep -F "'statefulDeployment' is a composite, not an individual resource. Specify a state resource inside it; \`nixops4 members list statefulDeployment\` shows its members." state-dump-composite-err.log
       )
 
       mv state-dump-composite-err.log $out/logs/state-dump-composite-not-resource.stderr
@@ -1514,7 +1513,7 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
         set -e
-        grep -F "could not be read as a state provider" state-dump-non-state-err.log
+        grep -F "could not be read as a state resource" state-dump-non-state-err.log
         grep -F "Resource statefulDeployment.initial_version is of type 'memo', which does not store state. Use a resource of a type documented with \"Stores State: Yes\", which a resource type declares by setting \`providesState = true\`." state-dump-non-state-err.log
       )
 
@@ -1572,7 +1571,7 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
         set -e
-        grep -F "'trackedStateFile.innerState' could not be read as a state provider" tracked-gone-err.log
+        grep -F "'trackedStateFile.innerState' could not be read as a state resource" tracked-gone-err.log
         grep -F "State resource trackedStateFile.innerState was created, according to the state that tracks it, but its provider reports that it does not exist. The state it contained may have been lost." tracked-gone-err.log
       )
 
