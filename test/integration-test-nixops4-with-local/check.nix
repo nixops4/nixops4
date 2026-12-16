@@ -3,6 +3,9 @@
 {
   hello,
   jq,
+  jsonschema,
+  json-schema-catalog-rs,
+  jsonSchemaCatalogs,
   nixops4,
   runCommand,
   inputs,
@@ -35,6 +38,9 @@ runCommand "itest-nixops4-with-local"
     nativeBuildInputs = [
       nixops4
       jq
+      jsonschema
+      json-schema-catalog-rs
+      jsonSchemaCatalogs.json-patch-schemastore
       hello
       nix
       die
@@ -80,6 +86,12 @@ runCommand "itest-nixops4-with-local"
     mkdir -p $NIX_CONF_DIR
     echo 'extra-experimental-features = flakes nix-command' > $store_data/etc/nix.conf
     echo 'substituters =' >> $store_data/etc/nix.conf
+
+    # The state schema, with its JSON Patch references resolved, so that the
+    # cases below can validate a `nixops4 state dump` against it.
+    json-schema-catalog replace ${../../rust/nixops4-resource/state-schema-v0.json} \
+      > $TMPDIR/state-schema-v0.json
+    state_schema=$TMPDIR/state-schema-v0.json#/definitions/State
 
     cp -r --no-preserve=mode ${./flake}/ work
     cd work
@@ -313,13 +325,13 @@ runCommand "itest-nixops4-with-local"
       rm -f initial-version.md current-version.md nixops4-state.json
     )
 
-    h1 UNREFERENCED NESTED DEPLOYMENT
+    h1 UNREFERENCED NESTED COMPOSITE
     (
       set -x
-      echo "=== Testing unreferenced nested deployment ==="
+      echo "=== Testing unreferenced nested composite ==="
 
-      # Apply the deployment - the nested deployment has resources
-      # that are not referenced by any parent resource
+      # An apply creates every declared resource, and lists them all before it
+      # creates the first one.
       nixops4 apply -v unreferencedNesting --show-trace > unreferenced.stdout 2> unreferenced.stderr
       [[ ! -s unreferenced.stdout ]]
 
@@ -329,7 +341,7 @@ runCommand "itest-nixops4-with-local"
       # The parent resource should be applied
       grep -E "parentResource.*parent-value" unreferenced.stderr
 
-      # The nested deployment's orphanedResource should ALSO be applied
+      # The nested composite's orphanedResource should ALSO be applied
       grep -E "orphanedResource.*orphan-value" unreferenced.stderr
 
       # Verify that resources are listed BEFORE any are created
@@ -361,7 +373,7 @@ runCommand "itest-nixops4-with-local"
     h1 STRUCTURAL DEPENDENCY: CONDITIONAL COMPOSITES
     (
       set -x
-      echo "=== Testing structural dependency on deployments attribute ==="
+      echo "=== Testing structural dependency on members attribute ==="
 
       # This deployment has a conditional composite whose existence
       # depends on a resource output. ListMembers will detect a
@@ -460,12 +472,12 @@ runCommand "itest-nixops4-with-local"
       rm -f dynamic-kind.stdout dynamic-kind-state.json
     )
 
-    h1 NESTED DEPLOYMENTS
+    h1 NESTED COMPOSITES
     (
       set -x
-      echo "=== Testing nested deployments ==="
+      echo "=== Testing nested composites ==="
       
-      # Apply the nested deployment
+      # Apply nestedDeployment
       nixops4 apply -v nestedDeployment --show-trace
       
       # Verify state file was created
@@ -475,24 +487,25 @@ runCommand "itest-nixops4-with-local"
       # level of nesting.
       nested_values_are_v1='
         let
-          nested = (builtins.fromJSON (builtins.readFile ./nested-state.json)).deployments.nestedDeployment;
-          frontend = nested.deployments.frontend;
-          backend = nested.deployments.backend;
+          nested = (builtins.fromJSON (builtins.readFile ./nested-state.json)).composites.nestedDeployment;
+          frontend = nested.composites.frontend;
+          backend = nested.composites.backend;
         in
         assert nested.resources.parentVersion.output_properties.value == "v1.0.0";
         assert nested.resources.parentConfig.output_properties.value == "production";
         assert frontend.resources.staticVersion.output_properties.value == "nested-static-v1";
         assert frontend.resources.webVersion.output_properties.value == "frontend-v1.0.0";
-        assert frontend.deployments.assets.resources.assetVersion.output_properties.value == "assets-frontend-v1.0.0";
+        assert frontend.composites.assets.resources.assetVersion.output_properties.value == "assets-frontend-v1.0.0";
         assert backend.resources.apiConfig.output_properties.value == "backend-production-frontend-frontend-v1.0.0";
-        assert backend.deployments.database.resources.dbVersion.output_properties.value == "db-api-v1.0.0";
+        assert backend.composites.database.resources.dbVersion.output_properties.value == "db-api-v1.0.0";
         assert nested.resources.deploymentSummary.output_properties.value == "parent:v1.0.0|static:nested-static-v1|frontend:frontend-v1.0.0|backend:api-v1.0.0|assets:assets-frontend-v1.0.0|db:db-api-v1.0.0";
         "ok"
       '
       nixops4 state dump nestedDeployment.parentState --show-trace > nested-state.json
+      jv "$state_schema" nested-state.json
       nix eval --impure --raw --expr "$nested_values_are_v1"
 
-      echo "=== Testing state persistence in nested deployments ==="
+      echo "=== Testing state persistence in nested composites ==="
 
       # Verify sed patterns exist before replacing (sanity check for test setup)
       grep -q 'inputs.initialize_with = "v1.0.0"' flake.nix || {
@@ -518,7 +531,7 @@ runCommand "itest-nixops4-with-local"
       nix eval --impure --raw --expr "$nested_values_are_v1"
 
       # Clean up
-      mv nested-output2.stderr $out/logs/nested-deployment-update.stderr
+      mv nested-output2.stderr $out/logs/nested-composite-update.stderr
       rm -f nested-output2.stdout nested-parent-state.json nested-state.json
     )
 
@@ -648,10 +661,10 @@ runCommand "itest-nixops4-with-local"
       mv state-bad-path-err.log $out/logs/state-in-nonexistent-composite.stderr
     )
 
-    h1 ERROR HANDLING: STATE REFERENCES NON-STATE-PROVIDING RESOURCE
+    h1 ERROR HANDLING: STATE REFERS TO A RESOURCE THAT IS NOT A STATE RESOURCE
     (
       set -x
-      echo "=== Testing error when the state reference names a resource that does not store nixops state ==="
+      echo "=== Testing error when the state attribute refers to a resource that is not a state resource ==="
 
       (
         set +e
@@ -782,10 +795,11 @@ runCommand "itest-nixops4-with-local"
 
       test -f private-state.json
 
-      # The state must record the private-state blob under the resource
-      # entry, not just the input properties.
+      # The state must contain the private state under the resource, not only
+      # its input properties.
       nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump.json
-      jq -e '.deployments.privateStateDeployment.resources.echo.private_state == "PRIVATE_STATE_TOKEN"' \
+      jv "$state_schema" private-state-dump.json
+      jq -e '.composites.privateStateDeployment.resources.echo.private_state == "PRIVATE_STATE_TOKEN"' \
         private-state-dump.json
 
       # Change inputs so nixops4 issues an Update: rotate to a new value, and
@@ -810,7 +824,7 @@ runCommand "itest-nixops4-with-local"
       # prior state; this pins down the write side, that nixops4 persisted
       # the private state from the update.
       nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump-v2.json
-      jq -e '.deployments.privateStateDeployment.resources.echo.private_state == "PRIVATE_STATE_TOKEN_V2"' \
+      jq -e '.composites.privateStateDeployment.resources.echo.private_state == "PRIVATE_STATE_TOKEN_V2"' \
         private-state-dump-v2.json
 
       # A provider clears its private state by answering `null`, which the
@@ -822,7 +836,7 @@ runCommand "itest-nixops4-with-local"
       nixops4 apply -v privateStateDeployment --show-trace
 
       nixops4 state dump privateStateDeployment.state --show-trace > private-state-dump-v3.json
-      jq -e '.deployments.privateStateDeployment.resources.echo | has("private_state") | not' \
+      jq -e '.composites.privateStateDeployment.resources.echo | has("private_state") | not' \
         private-state-dump-v3.json
 
       mv private-state-update.stderr $out/logs/private-state-update.stderr
@@ -862,16 +876,16 @@ runCommand "itest-nixops4-with-local"
 
       # outerState must have tracked innerState as a resource.
       nixops4 state dump nestedStateDeployment.outerState --show-trace > nested-state-outer-dump.json
-      jq -e '.deployments.nestedStateDeployment.resources.innerState.type == "stateful_state_file"' \
+      jq -e '.composites.nestedStateDeployment.resources.innerState.type == "stateful_state_file"' \
         nested-state-outer-dump.json
 
       # outerState must also record the private state that innerState wrote
       # for itself.
-      jq -e '.deployments.nestedStateDeployment.resources.innerState.private_state == "STATE_PRIVATE_V1"' \
+      jq -e '.composites.nestedStateDeployment.resources.innerState.private_state == "STATE_PRIVATE_V1"' \
         nested-state-outer-dump.json
 
       # The memo declared innerState as its state, so its state is in innerState.
-      jq -e '.deployments.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
+      jq -e '.composites.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
         nested-state-inner.json
 
       h2 "Re-apply with unchanged inputs"
@@ -884,7 +898,7 @@ runCommand "itest-nixops4-with-local"
       # which has to retrieve innerState's own private state from outerState
       # rather than passing none.
       nixops4 state dump nestedStateDeployment.innerState --show-trace > nested-state-dump.json
-      jq -e '.deployments.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
+      jq -e '.composites.nestedStateDeployment.resources.thing.input_properties.initialize_with == "thing-v1"' \
         nested-state-dump.json
 
       h2 "Destroy a resource that innerState tracks"
@@ -892,7 +906,7 @@ runCommand "itest-nixops4-with-local"
       # innerState the private state it last wrote.
       nixops4 resource destroy nestedStateDeployment.disposable --show-trace
 
-      jq -e '.deployments.nestedStateDeployment.resources | has("disposable") | not' \
+      jq -e '.composites.nestedStateDeployment.resources | has("disposable") | not' \
         nested-state-inner.json
 
       mv nested-state-dump.json $out/logs/nested-state-dump.json
@@ -966,14 +980,14 @@ runCommand "itest-nixops4-with-local"
 
       # The state follows the rename, which is what a later destroy goes by.
       nixops4 state dump renameTrackedDeployment.state --show-trace > rename-tracked-dump.json
-      jq -e '.deployments.renameTrackedDeployment.resources.tracked.input_properties.name == "rename-tracked-after.txt"' \
+      jq -e '.composites.renameTrackedDeployment.resources.tracked.input_properties.name == "rename-tracked-after.txt"' \
         rename-tracked-dump.json
 
       nixops4 resource destroy renameTrackedDeployment.tracked --show-trace
       [[ ! -e rename-tracked-after.txt ]]
 
       nixops4 state dump renameTrackedDeployment.state --show-trace > rename-tracked-dump.json
-      jq -e '.deployments.renameTrackedDeployment.resources | has("tracked") | not' \
+      jq -e '.composites.renameTrackedDeployment.resources | has("tracked") | not' \
         rename-tracked-dump.json
 
       rm -f rename-tracked-state.json rename-tracked-dump.json
@@ -1020,7 +1034,7 @@ runCommand "itest-nixops4-with-local"
       nixops4 apply -v trackedStateFile --show-trace
       [[ -f tracked-inner-state.json ]]
       nixops4 state dump trackedStateFile.innerState --show-trace > tracked-dump.json
-      jq -e '.deployments.trackedStateFile.resources | has("thing")' tracked-dump.json
+      jq -e '.composites.trackedStateFile.resources | has("thing")' tracked-dump.json
 
       echo '"tracked-inner-moved.json"' > tracked-inner-name.nix
       nixops4 apply -v trackedStateFile --show-trace
@@ -1030,7 +1044,7 @@ runCommand "itest-nixops4-with-local"
       # The state went with the file, rather than a new, empty state file
       # saying `thing` was never applied.
       nixops4 state dump trackedStateFile.innerState --show-trace > tracked-dump.json
-      jq -e '.deployments.trackedStateFile.resources | has("thing")' tracked-dump.json
+      jq -e '.composites.trackedStateFile.resources | has("thing")' tracked-dump.json
 
       # The file at the new name was created outside the deployment, so
       # `innerState` must not replace it.
@@ -1095,14 +1109,14 @@ runCommand "itest-nixops4-with-local"
       h2 "Destroy a tracked resource"
       # `doomed`'s state lands in the state resource it declared.
       nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
-      jq -e '.deployments.destroyDeployment.resources | has("doomed")' destroy-dump.json
+      jq -e '.composites.destroyDeployment.resources | has("doomed")' destroy-dump.json
 
       # `doomed` stores state itself, so the destroy has to say so.
       nixops4 resource destroy destroyDeployment.doomed --yes-destroy-state --show-trace
 
       [[ ! -e destroy-doomed.json ]]
       nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
-      jq -e '.deployments.destroyDeployment.resources | has("doomed") | not' destroy-dump.json
+      jq -e '.composites.destroyDeployment.resources | has("doomed") | not' destroy-dump.json
 
       h2 "Destroying it again names the state resource that has no state for it"
       # A tracked resource is destroyed as its state records it, so once that
@@ -1207,7 +1221,7 @@ runCommand "itest-nixops4-with-local"
       grep -F "Failed to destroy resource destroyDeployment.stubborn" destroy-refused.log
       grep -F "refusing to destroy: undestroyable by construction" destroy-refused.log
       nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
-      jq -e '.deployments.destroyDeployment.resources | has("stubborn")' destroy-dump.json
+      jq -e '.composites.destroyDeployment.resources | has("stubborn")' destroy-dump.json
       mv destroy-refused.log $out/logs/destroy-refused.stderr
     )
 
@@ -1223,7 +1237,7 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
       )
-      grep -F "An empty path refers to the root deployment, not a resource; specify a resource, e.g. 'myDeployment.myResource'" destroy-root-err.log
+      grep -F "An empty path refers to the root, which is never a resource. Specify a non-empty path instead." destroy-root-err.log
       mv destroy-root-err.log $out/logs/destroy-root.stderr
     )
 
@@ -1280,7 +1294,7 @@ runCommand "itest-nixops4-with-local"
       # The state stays, so a corrected declaration can still destroy the
       # resource.
       nixops4 state dump destroyDeployment.state --show-trace > destroy-dump.json
-      jq -e '.deployments.destroyDeployment.resources | has("retyped")' destroy-dump.json
+      jq -e '.composites.destroyDeployment.resources | has("retyped")' destroy-dump.json
       mv destroy-retyped.log $out/logs/destroy-retyped.stderr
     )
 
@@ -1354,7 +1368,7 @@ runCommand "itest-nixops4-with-local"
       chmod u+w unrecordable-state.json
       mv unrecordable.log "$out/logs/destroy-unrecordable.stderr"
       nixops4 state dump unrecordableDeployment.state --show-trace > unrecordable-dump.json
-      jq -e '.deployments.unrecordableDeployment.resources | has("thing")' unrecordable-dump.json
+      jq -e '.composites.unrecordableDeployment.resources | has("thing")' unrecordable-dump.json
 
       h2 "An apply does not recreate the resource"
       nixops4 apply -v unrecordableDeployment --show-trace
@@ -1363,7 +1377,7 @@ runCommand "itest-nixops4-with-local"
       h2 "A second destroy clears the state"
       nixops4 resource destroy unrecordableDeployment.thing --show-trace
       nixops4 state dump unrecordableDeployment.state --show-trace > unrecordable-dump.json
-      jq -e '.deployments.unrecordableDeployment.resources | has("thing") | not' unrecordable-dump.json
+      jq -e '.composites.unrecordableDeployment.resources | has("thing") | not' unrecordable-dump.json
 
       rm -f unrecordable-state.json unrecordable-dump.json
     )
@@ -1431,14 +1445,14 @@ runCommand "itest-nixops4-with-local"
       # First apply statefulDeployment so state exists
       nixops4 apply -v statefulDeployment --show-trace
 
-      h2 "Happy path: dump state of state-providing resource"
+      h2 "Happy path: dump state of state resource"
       nixops4 state dump statefulDeployment.state --show-trace > state-dump.json
       # Verify it's valid JSON with expected structure
       jq -e '._type == "nixopsState"' state-dump.json
       # Verify concrete resource value: initial_version memo should have value 1
-      # Resources are nested under deployments.statefulDeployment because the
+      # Resources are nested under composites.statefulDeployment because the
       # resource paths are stored relative to the root composite.
-      jq -e '.deployments.statefulDeployment.resources.initial_version.input_properties.initialize_with == 1' state-dump.json
+      jq -e '.composites.statefulDeployment.resources.initial_version.input_properties.initialize_with == 1' state-dump.json
 
       h2 "Error: nonexistent path"
       (
@@ -1464,12 +1478,12 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
       )
-      grep -F "An empty path refers to the root deployment, not a resource; specify a state-providing resource, e.g. 'myDeployment.state'" state-dump-root-err.log
+      grep -F "An empty path refers to the root, which is never a resource. Specify a state resource instead." state-dump-root-err.log
       mv state-dump-root-err.log $out/logs/state-dump-root.stderr
 
-      h2 "CLI help accuracy: argument mentions state-providing resource"
+      h2 "CLI help accuracy: argument mentions state resource"
       nixops4 state dump --help > state-dump-help.txt
-      grep -F "state-providing resource" state-dump-help.txt
+      grep -F "Path to a state resource" state-dump-help.txt
 
       h2 "Error: structural dependency blocks state dump"
       (
@@ -1498,8 +1512,7 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
         set -e
-        grep -F "is a composite (deployment), not an individual resource" state-dump-composite-err.log
-        grep -F "state-providing resource" state-dump-composite-err.log
+        grep -F "'statefulDeployment' is a composite, not an individual resource. Specify a state resource inside it; \`nixops4 members list statefulDeployment\` shows its members." state-dump-composite-err.log
       )
 
       mv state-dump-composite-err.log $out/logs/state-dump-composite-not-resource.stderr
@@ -1514,7 +1527,7 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
         set -e
-        grep -F "could not be read as a state provider" state-dump-non-state-err.log
+        grep -F "could not be read as a state resource" state-dump-non-state-err.log
         grep -F "Resource statefulDeployment.initial_version is of type 'memo', which does not store state. Use a resource of a type documented with \"Stores State: Yes\", which a resource type declares by setting \`providesState = true\`." state-dump-non-state-err.log
       )
 
@@ -1572,7 +1585,7 @@ runCommand "itest-nixops4-with-local"
           exit 1
         fi
         set -e
-        grep -F "'trackedStateFile.innerState' could not be read as a state provider" tracked-gone-err.log
+        grep -F "'trackedStateFile.innerState' could not be read as a state resource" tracked-gone-err.log
         grep -F "State resource trackedStateFile.innerState was created, according to the state that tracks it, but its provider reports that it does not exist. The state it contained may have been lost." tracked-gone-err.log
       )
 
@@ -1608,8 +1621,8 @@ runCommand "itest-nixops4-with-local"
       # The file the recorded output names is this deployment's own state,
       # which records `leaf`. `upstream-state.json`, the other state file
       # here, records `upstream`, so what each one records tells them apart.
-      jq -e '.deployments.stateDumpDepStateful.resources.leaf.input_properties.initialize_with == "leaf-of-stateful"' state-dump-dep-stateful.json
-      jq -e '.deployments.stateDumpDepStateful.resources | has("upstream") | not' state-dump-dep-stateful.json
+      jq -e '.composites.stateDumpDepStateful.resources.leaf.input_properties.initialize_with == "leaf-of-stateful"' state-dump-dep-stateful.json
+      jq -e '.composites.stateDumpDepStateful.resources | has("upstream") | not' state-dump-dep-stateful.json
       rm -f state-dump-dep-stateful.json state-name-from-stateful.json upstream-state.json
 
       # Clean up

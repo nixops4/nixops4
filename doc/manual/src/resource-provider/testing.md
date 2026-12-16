@@ -47,7 +47,7 @@ If you are testing a provider that interacts with the network, you may have no c
 
 ### Test runner
 
-You may run your tests with `nixops4` or `nixops4-resource-runner`. The latter is simpler and easy to call from a script, and is good for a "unit test" style of testing, whereas `nixops4` proper makes it easy to test whole deployments.
+You may run your tests with `nixops4` or `nixops4-resource-runner`. The latter is simpler and easy to call from a script, and is good for a "unit test" style of testing, whereas `nixops4` proper makes it easy to test resources together.
 
 ### Can build
 
@@ -135,7 +135,7 @@ nixops4-resource-runner create \
   --input-str name "deployment-state.json"
 ```
 
-This creates a JSON file with the initial state structure containing empty resources and deployments.
+This creates a `state_file` resource (initializing `deployment-state.json`).
 
 #### Reading state from a state resource
 

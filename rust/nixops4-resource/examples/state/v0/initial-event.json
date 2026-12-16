@@ -8,7 +8,7 @@
       "path": "",
       "value": {
         "_type": "nixopsState",
-        "deployments": {},
+        "composites": {},
         "resources": {}
       }
     }

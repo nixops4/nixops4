@@ -214,13 +214,12 @@
                 };
               };
 
-            # This is a comprehensive nested deployment test
-            # It demonstrates resources with cross-deployment dependencies
-            # and complex state management across multiple deployment levels
+            # Nesting: resources that depend on resources in another
+            # composite, and state at several levels
             members.nestedDeployment =
               { members, ... }:
               {
-                # Parent deployment creates a state file and some config values
+                # First some resources for child composites to refer to
                 members.parentState = {
                   type = providers.local.state_file;
                   inputs.name = "nested-parent-state.json";

@@ -24,11 +24,11 @@
 pub mod schema;
 
 /// The skeleton that a fresh, untouched state document produces:
-/// no resources or deployments recorded yet.
+/// no resources or composites recorded yet.
 pub fn empty_state() -> serde_json::Value {
     serde_json::json!({
         "_type": "nixopsState",
         "resources": {},
-        "deployments": {},
+        "composites": {},
     })
 }

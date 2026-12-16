@@ -51,20 +51,80 @@
           "description": "The type of the state. This is used to distinguish the format of the NixOps state. Currently only one type has been developed: `nixopsState`. Any code that reads the state should reject any other type."
         },
         "resources": {
+          "description": "The state of the resources in the composite, by their names.",
           "type": "object",
-          "additionalProperties": true
+          "additionalProperties": {
+            "$ref": "#/definitions/ResourceState"
+          }
         },
-        "deployments": {
-          "description": "A set of nested deployments, TBD",
+        "composites": {
+          "description": "The state of the members that are composites, by their names.",
           "type": "object",
-          "additionalProperties": false
+          "additionalProperties": {
+            "$ref": "#/definitions/CompositeState"
+          }
         }
       },
       "required": [
         "_type",
         "resources",
-        "deployments"
-      ]
+        "composites"
+      ],
+      "additionalProperties": false
+    },
+    "CompositeState": {
+      "description": "The state of one composite: the resources it contains, and the composites it contains.",
+      "type": "object",
+      "properties": {
+        "resources": {
+          "description": "The state of the resources in the composite, by their names.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/ResourceState"
+          }
+        },
+        "composites": {
+          "description": "The state of the members that are composites, by their names.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/CompositeState"
+          }
+        }
+      },
+      "required": [
+        "resources",
+        "composites"
+      ],
+      "additionalProperties": false
+    },
+    "ResourceState": {
+      "description": "The state of one resource. NixOps4 writes it when the provider has created or updated the resource, and removes it when the provider has destroyed the resource.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "The resource's type at its creation. NixOps4 does not allow it to be changed, as of writing."
+        },
+        "input_properties": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The resource's inputs at its creation or last update."
+        },
+        "output_properties": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The provider's outputs for those inputs."
+        },
+        "private_state": {
+          "description": "Provider-owned opaque JSON. NixOps4 stores it and hands it back on each later operation. Absent where the provider has written none, unlike the related field in the provider protocol. See \"Private State\" in doc/manual/src/resource-provider/interface.md."
+        }
+      },
+      "required": [
+        "type",
+        "input_properties",
+        "output_properties"
+      ],
+      "additionalProperties": false
     }
   },
   "oneOf": [

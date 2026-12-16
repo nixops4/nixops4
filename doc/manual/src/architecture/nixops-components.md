@@ -14,7 +14,7 @@ flowchart TD
   cli["NixOps4"]
   configurations["Configurations"]
   modules["Modules"]
-  exprs["Deployment Expressions"]
+  exprs["Expressions"]
   resourceProviders["Resource Providers"]
   resources["Resources"]
 

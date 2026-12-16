@@ -194,7 +194,7 @@ async fn members_list(
     .await
 }
 
-/// Dump the state stored in a state-providing resource as JSON.
+/// Dump the state stored in a state resource as JSON.
 ///
 /// Reads the state without applying any resources. Data may be stale.
 async fn dump_state(
@@ -208,8 +208,8 @@ async fn dump_state(
         |_work_context, tasks| async move {
             let path = work::MemberPath::from_path(resource_path.clone()).ok_or_else(|| {
                 anyhow::anyhow!(
-                    "An empty path refers to the root deployment, not a resource; \
-                     specify a state-providing resource, e.g. 'myDeployment.state'"
+                    "An empty path refers to the root, which is never a \
+                     resource. Specify a state resource instead."
                 )
             })?;
             let resource_id = match work::resolve_resource(&tasks, &path)
@@ -218,8 +218,9 @@ async fn dump_state(
             {
                 Ok(id) => id,
                 Err(work::ResourceResolutionError::Composite) => bail!(
-                    "'{}' is a composite (deployment), not an individual resource. \
-                     Specify a state-providing resource, e.g., '{}.state'.",
+                    "'{}' is a composite, not an individual resource. Specify a \
+                     state resource inside it; `nixops4 members list {}` shows \
+                     its members.",
                     resource_path,
                     resource_path
                 ),
@@ -242,7 +243,7 @@ async fn dump_state(
             .await?
             .await
             .with_context(|| {
-                format!("'{}' could not be read as a state provider", resource_path)
+                format!("'{}' could not be read as a state resource", resource_path)
             })?;
 
             if !state_handle.exists {
@@ -283,7 +284,7 @@ enum Members {
     /// the command fails instead of showing incomplete results.
     List {
         /// Component path (dot-separated, e.g., "production.database").
-        /// Must resolve to a composite (deployment), not a resource.
+        /// Must resolve to a composite, not a resource.
         // `default_value = ""` because `default_value_t = ComponentPath::root()`
         // round-trips through Display+FromStr, and `Display` of root is `(root)`,
         // which then parses back to a single-segment path `["(root)"]`. Empty
@@ -322,7 +323,7 @@ enum Resource {
 
 #[derive(Subcommand, Debug)]
 enum State {
-    /// Dump the current state stored in a state-providing resource as JSON.
+    /// Dump the current state stored in a state resource as JSON.
     ///
     /// This is a read-only command that does not create or modify resources.
     ///
@@ -333,7 +334,7 @@ enum State {
     /// unencrypted secrets. Do not paste it into bug reports or send it over
     /// untrusted channels without redacting first.
     Dump {
-        /// Path to a state-providing resource (dot-separated, e.g., "myDeployment.state")
+        /// Path to a state resource (dot-separated, e.g., "foo.state")
         #[arg(add = ArgValueCompleter::new(complete::component_path_completer_resource))]
         path: ComponentPath,
     },

@@ -235,7 +235,7 @@ mod tests {
         "patch": [
             {
                 "op": "add",
-                "value": { "_type": "nixopsState", "resources": {}, "deployments": {} },
+                "value": { "_type": "nixopsState", "resources": {}, "composites": {} },
                 "path": ""
             }
         ]
@@ -247,10 +247,10 @@ mod tests {
                 "op": "add",
                 "value": {
                     "type": "file",
-                    "inputProperties": {
+                    "input_properties": {
                         "contents": "Hi there"
                     },
-                    "outputProperties": { }
+                    "output_properties": { }
                 },
                 "path": "/resources/a"
             }
@@ -281,13 +281,13 @@ mod tests {
                 "resources": {
                     "a": {
                         "type": "file",
-                        "inputProperties": {
+                        "input_properties": {
                             "contents": "Hi there"
                         },
-                        "outputProperties": { }
+                        "output_properties": { }
                     }
                 },
-                "deployments": { }
+                "composites": { }
             })
         );
     }
@@ -370,7 +370,7 @@ mod tests {
                         value: serde_json::json!({
                             "_type": "nixopsState",
                             "resources": {},
-                            "deployments": {},
+                            "composites": {},
                         }),
                     },
                 )]),
@@ -387,10 +387,10 @@ mod tests {
                         path: "/resources/a".parse().expect("empty path"),
                         value: serde_json::json!({
                             "type": "file",
-                            "inputProperties": {
+                            "input_properties": {
                                 "contents": "Hi there",
                             },
-                            "outputProperties": {},
+                            "output_properties": {},
                         }),
                     },
                 )]),
@@ -422,10 +422,10 @@ mod tests {
                         path: "/resources/a".parse().expect("empty path"),
                         value: serde_json::json!({
                             "type": "file",
-                            "inputProperties": {
+                            "input_properties": {
                                 "contents": "Hi there",
                             },
-                            "outputProperties": {},
+                            "output_properties": {},
                         }),
                     },
                 )]),
@@ -443,10 +443,10 @@ mod tests {
                         path: "/resources/a".parse().expect("empty path"),
                         value: serde_json::json!({
                             "type": "file",
-                            "inputProperties": {
+                            "input_properties": {
                                 "contents": "Hi there",
                             },
-                            "outputProperties": {},
+                            "output_properties": {},
                         }),
                     },
                 )]),

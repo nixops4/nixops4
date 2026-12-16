@@ -62,7 +62,7 @@ runCommand "check-nixops4-resource-runner"
     [[ -f state.json ]]
     # create materialises the empty-state skeleton so a later state_read has
     # something to read even before the first event.
-    jq -e '. == {"_type": "nixopsState", "resources": {}, "deployments": {}}' state.json
+    jq -e '. == {"_type": "nixopsState", "resources": {}, "composites": {}}' state.json
 
     # The fixture asserts on every operation that it received the private
     # state it wrote, so these calls fail if the value is dropped.
