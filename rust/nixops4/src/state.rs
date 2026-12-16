@@ -662,7 +662,7 @@ mod tests {
                 },
                 "deploy2": {
                     "resources": {
-                        "target": {"type": "other-deployment"}
+                        "target": {"type": "other"}
                     }
                 }
             }
@@ -683,7 +683,7 @@ mod tests {
                 },
                 "deploy2": {
                     "resources": {
-                        "target": {"type": "other-deployment"}
+                        "target": {"type": "other"}
                     }
                 }
             }

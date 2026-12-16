@@ -313,13 +313,13 @@ runCommand "itest-nixops4-with-local"
       rm -f initial-version.md current-version.md nixops4-state.json
     )
 
-    h1 UNREFERENCED NESTED DEPLOYMENT
+    h1 UNREFERENCED NESTED COMPOSITE
     (
       set -x
-      echo "=== Testing unreferenced nested deployment ==="
+      echo "=== Testing unreferenced nested composite ==="
 
-      # Apply the deployment - the nested deployment has resources
-      # that are not referenced by any parent resource
+      # An apply creates every declared resource, and lists them all before it
+      # creates the first one.
       nixops4 apply -v unreferencedNesting --show-trace > unreferenced.stdout 2> unreferenced.stderr
       [[ ! -s unreferenced.stdout ]]
 
@@ -329,7 +329,7 @@ runCommand "itest-nixops4-with-local"
       # The parent resource should be applied
       grep -E "parentResource.*parent-value" unreferenced.stderr
 
-      # The nested deployment's orphanedResource should ALSO be applied
+      # The nested composite's orphanedResource should ALSO be applied
       grep -E "orphanedResource.*orphan-value" unreferenced.stderr
 
       # Verify that resources are listed BEFORE any are created
@@ -361,7 +361,7 @@ runCommand "itest-nixops4-with-local"
     h1 STRUCTURAL DEPENDENCY: CONDITIONAL COMPOSITES
     (
       set -x
-      echo "=== Testing structural dependency on deployments attribute ==="
+      echo "=== Testing structural dependency on members attribute ==="
 
       # This deployment has a conditional composite whose existence
       # depends on a resource output. ListMembers will detect a
@@ -460,12 +460,12 @@ runCommand "itest-nixops4-with-local"
       rm -f dynamic-kind.stdout dynamic-kind-state.json
     )
 
-    h1 NESTED DEPLOYMENTS
+    h1 NESTED COMPOSITES
     (
       set -x
-      echo "=== Testing nested deployments ==="
+      echo "=== Testing nested composites ==="
       
-      # Apply the nested deployment
+      # Apply nestedDeployment
       nixops4 apply -v nestedDeployment --show-trace
       
       # Verify state file was created
@@ -492,7 +492,7 @@ runCommand "itest-nixops4-with-local"
       nixops4 state dump nestedDeployment.parentState --show-trace > nested-state.json
       nix eval --impure --raw --expr "$nested_values_are_v1"
 
-      echo "=== Testing state persistence in nested deployments ==="
+      echo "=== Testing state persistence in nested composites ==="
 
       # Verify sed patterns exist before replacing (sanity check for test setup)
       grep -q 'inputs.initialize_with = "v1.0.0"' flake.nix || {
@@ -518,7 +518,7 @@ runCommand "itest-nixops4-with-local"
       nix eval --impure --raw --expr "$nested_values_are_v1"
 
       # Clean up
-      mv nested-output2.stderr $out/logs/nested-deployment-update.stderr
+      mv nested-output2.stderr $out/logs/nested-composite-update.stderr
       rm -f nested-output2.stdout nested-parent-state.json nested-state.json
     )
 
@@ -648,10 +648,10 @@ runCommand "itest-nixops4-with-local"
       mv state-bad-path-err.log $out/logs/state-in-nonexistent-composite.stderr
     )
 
-    h1 ERROR HANDLING: STATE REFERENCES NON-STATE-PROVIDING RESOURCE
+    h1 ERROR HANDLING: STATE REFERS TO A RESOURCE THAT IS NOT A STATE RESOURCE
     (
       set -x
-      echo "=== Testing error when the state reference names a resource that does not store nixops state ==="
+      echo "=== Testing error when the state attribute refers to a resource that is not a state resource ==="
 
       (
         set +e
