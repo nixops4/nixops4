@@ -1,6 +1,6 @@
 # Root Expression
 
-The _root expression_ is a deployment's entry point: a single Nix expression describing all of your [resources][resource] and how they connect. `nixops4` evaluates it to learn what your deployment consists of.
+The _root expression_ is the entry point for `nixops4`: a single Nix expression describing all of your [resources][resource] and how they connect. `nixops4` evaluates it to find those resources.
 
 It must evaluate to a _root component_, which you normally create with [`nixops4.lib.mkRoot`][mkRoot]:
 
@@ -30,7 +30,7 @@ The first match wins: a `nixops4.nix` is used even when the directory also conta
 
 In this case, NixOps4 reads the current directory's flake and takes its **`nixops4`** output attribute, which must be a root component.
 
-An easy way to produce that output is the flake-parts module, which lets you write your deployment as [a module][module-options] and wires up the `nixops4` output for you:
+An easy way to produce that output is the flake-parts module, which lets you write the root component as [a module][module-options] and wires up the `nixops4` output for you:
 
 ```nix
 {

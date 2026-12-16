@@ -42,8 +42,8 @@ Member
 
 Composite
 : A [component] that has [members][member].
-  <!-- Avoid synonym: deployment. The manual uses deployment for the whole of
-  what one root expression manages. -->
+  <!-- Avoid synonym: deployment. The manual uses deployment for the activity
+  only, and only where `apply` is too specific. -->
 
 Root
 : The [component] that [`nixops4.lib.mkRoot`] produces.

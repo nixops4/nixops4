@@ -2,11 +2,11 @@
 
 A NixOps _resource_ is a unit of configuration that represents a certain real world entity, such as a virtual machine, a DNS record, or a NixOS installation.
 
-Resources are the building blocks of a NixOps deployment.
+Resources are the building blocks that NixOps works with.
 They have _inputs_ and _outputs_ that can be connected to each other by passing Nix values around, so if resources are the bricks, Nix expressions are the mortar.
-Both inputs and outputs are represented as Nix attributes. When you write a deployment expression, you create inputs by creating these attributes.
+Both inputs and outputs are represented as Nix attributes. When you declare a resource, you create inputs by creating these attributes.
 These attribute may in turn use other resources' outputs as their values.
-An output is accessed by referring to the resource's attribute in the deployment expression.
+An output is accessed by referring to the resource's attribute in your Nix expressions.
 An input may depend on zero or more outputs, but the references between resources must not form a cycle.
 
 NixOps manages this data flow for you.
@@ -48,24 +48,24 @@ NixOps does not delete a resource when its declaration is removed<!-- planned --
 For an untracked resource, the declaration is the only description of what to delete.
 Destroying a resource that stores the state of other resources fails unless `--yes-destroy-state` is passed. `state_file` refuses as long as it records a live resource.
 
-So if you use stateless deployments, make sure the names you use are unchanging, or if they do change, you manage the change yourself.
+So if you use untracked resources, make sure the names you use are unchanging, or if they do change, you manage the change yourself.
 
 ### Provider-Private State
 
-Private state lets providers remember information without exposing it to deployment expressions, as a matter of encapsulation and to keep the expressions from being affected by unexpected changes, whether that's by accident or intentional.
+Private state lets providers remember information without exposing it to Nix expressions, as a matter of encapsulation and to keep the expressions from being affected by unexpected changes, whether that's by accident or intentional.
 Furthermore, some information is simply irrelevant to users, so we do not want to have it appear in the user-facing documentation either.
 
 So instead of remembering such information through outputs, a provider returns private values as part of the `privateState` field of its create and update responses.
-Then NixOps stores `privateState` alongside the resource in the deployment state and hands it back verbatim with the resource on every later operation.
+Then NixOps stores `privateState` alongside the resource in the state and hands it back verbatim with the resource on every later operation.
 Each create or update response replaces the stored value, so a provider that keeps private state returns it in every response, and a response carrying `null` clears it.
 
 The shape and meaning of the value are entirely up to the provider; NixOps treats it as opaque JSON.
 
-Private state functionality depends on having a deployment state to keep it in.
+Private state functionality depends on having state to keep it in.
 A resource created with `isStateful = false;` may not have it, so a `privateState` other than `null` in its create response is discarded, with a warning.
 A provider that needs private state must declare `requireState = true` and should refuse a create operation that does not indicate it is stateful, as described under [Private State](../resource-provider/interface.md#private-state).
 
-Private means private to the provider, not secret: the value is kept in the deployment state, where it is no better protected than the rest of that state, so it is not a place for credentials.
+Private means private to the provider, not secret: the value is kept in the state, where it is no better protected than the rest of that state, so it is not a place for credentials.
 
 ### Skipping Unchanged Resources
 
@@ -76,13 +76,13 @@ This relies on two assumptions:
 
 1. **No out-of-band changes**: the resource has not been modified outside of NixOps.
    Drift detection and reconciliation [will be](https://github.com/nixops4/nixops4/issues/161) NixOps responsibilities, but they are not part of the normal `apply` flow, because that would unnecessarily slow down deployments.
-   If your deployment needs drift detection, it should run continuously rather than on update, so that problems are detected promptly.
+   If you need drift detection, it should run continuously rather than on update, so that problems are detected promptly.
 2. **No significant side effects**: the update operation does not perform essential work beyond bringing the resource to its desired state.
    Concerns such as lease renewal are outside the scope of resource providers and should be handled by services or scheduled tasks instead.
 
 ### Read-only resolution
 
-Some commands' purpose is not to make changes, but they do evaluate part of your deployment, which may need values from resources.
+Some commands' purpose is not to make changes, but they do evaluate some of your declarations, which may need values from resources.
 `nixops4 resource destroy` resolves this way too, although it does make a change.
 
 Such a command never applies a resource to get those values.
