@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-38642129.js";
+            window.path_to_searchindex_js = "../searchindex-14c39720.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-84dc87ff.js"></script>
+        <script src="../toc-1f631083.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -186,7 +186,7 @@
 <pre><code class="language-json">{
   "_type": "nixopsState",
   "resources": {},
-  "deployments": {}
+  "composites": {}
 }
 </code></pre>
 <!-- Section ends. This generated file start withs its own header: -->
@@ -233,8 +233,36 @@
 <li><a href="#oneOf_i1">2. Property <code>State</code></a>
 <ul>
 <li><a href="#oneOf_i1__type">2.1. Property <code>_type</code></a></li>
-<li><a href="#oneOf_i1_resources">2.2. Property <code>resources</code></a></li>
-<li><a href="#oneOf_i1_deployments">2.3. Property <code>deployments</code></a></li>
+<li><a href="#oneOf_i1_resources">2.2. Property <code>resources</code></a>
+<ul>
+<li><a href="#oneOf_i1_resources_additionalProperties">2.2.1. Property <code>ResourceState</code></a>
+<ul>
+<li><a href="#oneOf_i1_resources_additionalProperties_type">2.2.1.1. Property <code>type</code></a></li>
+<li><a href="#oneOf_i1_resources_additionalProperties_input_properties">2.2.1.2. Property <code>input_properties</code></a></li>
+<li><a href="#oneOf_i1_resources_additionalProperties_output_properties">2.2.1.3. Property <code>output_properties</code></a></li>
+<li><a href="#oneOf_i1_resources_additionalProperties_private_state">2.2.1.4. Property <code>private_state</code></a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="#oneOf_i1_composites">2.3. Property <code>composites</code></a>
+<ul>
+<li><a href="#oneOf_i1_composites_additionalProperties">2.3.1. Property <code>CompositeState</code></a>
+<ul>
+<li><a href="#oneOf_i1_composites_additionalProperties_resources">2.3.1.1. Property <code>resources</code></a>
+<ul>
+<li><a href="#oneOf_i1_composites_additionalProperties_resources_additionalProperties">2.3.1.1.1. Property <code>ResourceState</code></a></li>
+</ul>
+</li>
+<li><a href="#oneOf_i1_composites_additionalProperties_composites">2.3.1.2. Property <code>composites</code></a>
+<ul>
+<li><a href="#oneOf_i1_composites_additionalProperties_composites_additionalProperties">2.3.1.2.1. Property <code>CompositeState</code></a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
 </ul>
 </li>
 </ul>
@@ -617,7 +645,7 @@
 <tbody>
 <tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
 <tr><td><strong>Required</strong></td><td>No</td></tr>
-<tr><td><strong>Additional properties</strong></td><td>Any type allowed</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Not allowed</td></tr>
 <tr><td><strong>Defined in</strong></td><td>#/definitions/State</td></tr>
 </tbody>
 </table>
@@ -629,8 +657,8 @@
 </thead>
 <tbody>
 <tr><td>+ <a href="#oneOf_i1__type">_type</a></td><td>enum (of string)</td><td>No</td><td>The type of the state. This is used to distinguish the format of the NixOps state. Currently only one type has been developed: `nixopsState`. Any code that reads the state should reject any other type.</td></tr>
-<tr><td>+ <a href="#oneOf_i1_resources">resources</a></td><td>object</td><td>No</td><td>-</td></tr>
-<tr><td>+ <a href="#oneOf_i1_deployments">deployments</a></td><td>object</td><td>No</td><td>A set of nested deployments, TBD</td></tr>
+<tr><td>+ <a href="#oneOf_i1_resources">resources</a></td><td>object</td><td>No</td><td>The state of the resources in the composite, by their names.</td></tr>
+<tr><td>+ <a href="#oneOf_i1_composites">composites</a></td><td>object</td><td>No</td><td>The state of the members that are composites, by their names.</td></tr>
 </tbody>
 </table>
 </div>
@@ -660,21 +688,63 @@
 <tbody>
 <tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
 <tr><td><strong>Required</strong></td><td>Yes</td></tr>
-<tr><td><strong>Additional properties</strong></td><td>Any type allowed</td></tr>
+<tr><td><strong>Additional properties</strong></td><td><a href="#oneOf_i1_resources_additionalProperties">Each additional property must conform to the schema</a></td></tr>
 </tbody>
 </table>
 </div>
+<p><strong>Description:</strong> The state of the resources in the composite, by their names.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
 </thead>
 <tbody>
-<tr><td>-</td><td>object</td><td>No</td><td>-</td></tr>
+<tr><td>-</td><td>object</td><td>No</td><td>The state of one resource. NixOps4 writes it when the provider has created or updated the resource, and removes it when the provider has destroyed the resource.</td></tr>
 </tbody>
 </table>
 </div>
-<h4 id="23-property-deployments"><a class="header" href="#23-property-deployments"><a id="oneOf_i1_deployments"></a>2.3. Property <code>deployments</code></a></h4>
+<h5 id="221-property-resourcestate"><a class="header" href="#221-property-resourcestate"><a id="oneOf_i1_resources_additionalProperties"></a>2.2.1. Property <code>ResourceState</code></a></h5>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>No</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Not allowed</td></tr>
+<tr><td><strong>Defined in</strong></td><td>#/definitions/ResourceState</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> The state of one resource. NixOps4 writes it when the provider has created or updated the resource, and removes it when the provider has destroyed the resource.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>+ <a href="#oneOf_i1_resources_additionalProperties_type">type</a></td><td>string</td><td>No</td><td>The resource’s type at its creation. NixOps4 does not allow it to be changed, as of writing.</td></tr>
+<tr><td>+ <a href="#oneOf_i1_resources_additionalProperties_input_properties">input_properties</a></td><td>object</td><td>No</td><td>The resource’s inputs at its creation or last update.</td></tr>
+<tr><td>+ <a href="#oneOf_i1_resources_additionalProperties_output_properties">output_properties</a></td><td>object</td><td>No</td><td>The provider’s outputs for those inputs.</td></tr>
+<tr><td>- <a href="#oneOf_i1_resources_additionalProperties_private_state">private_state</a></td><td>object</td><td>No</td><td>Provider-owned opaque JSON. NixOps4 stores it and hands it back on each later operation. Absent where the provider has written none, unlike the related field in the provider protocol. See “Private State” in doc/manual/src/resource-provider/interface.md.</td></tr>
+</tbody>
+</table>
+</div>
+<h6 id="2211-property-type"><a class="header" href="#2211-property-type"><a id="oneOf_i1_resources_additionalProperties_type"></a>2.2.1.1. Property <code>type</code></a></h6>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>string</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> The resource’s type at its creation. NixOps4 does not allow it to be changed, as of writing.</p>
+<h6 id="2212-property-input_properties"><a class="header" href="#2212-property-input_properties"><a id="oneOf_i1_resources_additionalProperties_input_properties"></a>2.2.1.2. Property <code>input_properties</code></a></h6>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -687,7 +757,183 @@
 </tbody>
 </table>
 </div>
-<p><strong>Description:</strong> A set of nested deployments, TBD</p>
+<p><strong>Description:</strong> The resource’s inputs at its creation or last update.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>-</td><td>object</td><td>No</td><td>-</td></tr>
+</tbody>
+</table>
+</div>
+<h6 id="2213-property-output_properties"><a class="header" href="#2213-property-output_properties"><a id="oneOf_i1_resources_additionalProperties_output_properties"></a>2.2.1.3. Property <code>output_properties</code></a></h6>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Any type allowed</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> The provider’s outputs for those inputs.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>-</td><td>object</td><td>No</td><td>-</td></tr>
+</tbody>
+</table>
+</div>
+<h6 id="2214-property-private_state"><a class="header" href="#2214-property-private_state"><a id="oneOf_i1_resources_additionalProperties_private_state"></a>2.2.1.4. Property <code>private_state</code></a></h6>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>No</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Any type allowed</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> Provider-owned opaque JSON. NixOps4 stores it and hands it back on each later operation. Absent where the provider has written none, unlike the related field in the provider protocol. See “Private State” in doc/manual/src/resource-provider/interface.md.</p>
+<h4 id="23-property-composites"><a class="header" href="#23-property-composites"><a id="oneOf_i1_composites"></a>2.3. Property <code>composites</code></a></h4>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Additional properties</strong></td><td><a href="#oneOf_i1_composites_additionalProperties">Each additional property must conform to the schema</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> The state of the members that are composites, by their names.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>-</td><td>object</td><td>No</td><td>The state of one composite: the resources it contains, and the composites it contains.</td></tr>
+</tbody>
+</table>
+</div>
+<h5 id="231-property-compositestate"><a class="header" href="#231-property-compositestate"><a id="oneOf_i1_composites_additionalProperties"></a>2.3.1. Property <code>CompositeState</code></a></h5>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>No</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Not allowed</td></tr>
+<tr><td><strong>Defined in</strong></td><td>#/definitions/CompositeState</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> The state of one composite: the resources it contains, and the composites it contains.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>+ <a href="#oneOf_i1_composites_additionalProperties_resources">resources</a></td><td>object</td><td>No</td><td>The state of the resources in the composite, by their names.</td></tr>
+<tr><td>+ <a href="#oneOf_i1_composites_additionalProperties_composites">composites</a></td><td>object</td><td>No</td><td>The state of the members that are composites, by their names.</td></tr>
+</tbody>
+</table>
+</div>
+<h6 id="2311-property-resources"><a class="header" href="#2311-property-resources"><a id="oneOf_i1_composites_additionalProperties_resources"></a>2.3.1.1. Property <code>resources</code></a></h6>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Additional properties</strong></td><td><a href="#oneOf_i1_composites_additionalProperties_resources_additionalProperties">Each additional property must conform to the schema</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> The state of the resources in the composite, by their names.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>-</td><td>object</td><td>No</td><td>The state of one resource. NixOps4 writes it when the provider has created or updated the resource, and removes it when the provider has destroyed the resource.</td></tr>
+</tbody>
+</table>
+</div>
+<p>####### <a id="oneOf_i1_composites_additionalProperties_resources_additionalProperties"></a>2.3.1.1.1. Property <code>ResourceState</code></p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>No</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Not allowed</td></tr>
+<tr><td><strong>Same definition as</strong></td><td><a href="#oneOf_i1_resources_additionalProperties">oneOf_i1_resources_additionalProperties</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> The state of one resource. NixOps4 writes it when the provider has created or updated the resource, and removes it when the provider has destroyed the resource.</p>
+<h6 id="2312-property-composites"><a class="header" href="#2312-property-composites"><a id="oneOf_i1_composites_additionalProperties_composites"></a>2.3.1.2. Property <code>composites</code></a></h6>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>Yes</td></tr>
+<tr><td><strong>Additional properties</strong></td><td><a href="#oneOf_i1_composites_additionalProperties_composites_additionalProperties">Each additional property must conform to the schema</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> The state of the members that are composites, by their names.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Property</th><th>Type</th><th>Pattern</th><th>Title/Description</th></tr>
+</thead>
+<tbody>
+<tr><td>-</td><td>object</td><td>No</td><td>The state of one composite: the resources it contains, and the composites it contains.</td></tr>
+</tbody>
+</table>
+</div>
+<p>####### <a id="oneOf_i1_composites_additionalProperties_composites_additionalProperties"></a>2.3.1.2.1. Property <code>CompositeState</code></p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th></th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Type</strong></td><td><code>object</code></td></tr>
+<tr><td><strong>Required</strong></td><td>No</td></tr>
+<tr><td><strong>Additional properties</strong></td><td>Not allowed</td></tr>
+<tr><td><strong>Same definition as</strong></td><td><a href="#oneOf_i1_composites_additionalProperties">oneOf_i1_composites_additionalProperties</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Description:</strong> The state of one composite: the resources it contains, and the composites it contains.</p>
 <hr></div>
 
 

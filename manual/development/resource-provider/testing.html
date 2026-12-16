@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-38642129.js";
+            window.path_to_searchindex_js = "../searchindex-14c39720.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-84dc87ff.js"></script>
+        <script src="../toc-1f631083.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -218,7 +218,7 @@
 <p>These tend to be lost when running outside the Nix sandbox.</p>
 <p>If you are testing a provider that interacts with the network, you may have no choice.</p>
 <h3 id="test-runner"><a class="header" href="#test-runner">Test runner</a></h3>
-<p>You may run your tests with <code>nixops4</code> or <code>nixops4-resource-runner</code>. The latter is simpler and easy to call from a script, and is good for a “unit test” style of testing, whereas <code>nixops4</code> proper makes it easy to test whole deployments.</p>
+<p>You may run your tests with <code>nixops4</code> or <code>nixops4-resource-runner</code>. The latter is simpler and easy to call from a script, and is good for a “unit test” style of testing, whereas <code>nixops4</code> proper makes it easy to test resources together.</p>
 <h3 id="can-build"><a class="header" href="#can-build">Can build</a></h3>
 <p>If your test relies on building a derivation, this may be a deciding factor. The Nix sandbox does not normally allow building, but workarounds exist.</p>
 <p>Many providers do not require building to test them.</p>
@@ -272,7 +272,7 @@ nixops4-resource-runner create \
   --type state_file \
   --input-str name "deployment-state.json"
 </code></pre>
-<p>This creates a JSON file with the initial state structure containing empty resources and deployments.</p>
+<p>This creates a <code>state_file</code> resource (initializing <code>deployment-state.json</code>).</p>
 <h4 id="reading-state-from-a-state-resource"><a class="header" href="#reading-state-from-a-state-resource">Reading state from a state resource</a></h4>
 <pre><code class="language-bash"># Read the current state
 nixops4-resource-runner state-read \

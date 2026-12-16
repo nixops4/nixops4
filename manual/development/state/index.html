@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-38642129.js";
+            window.path_to_searchindex_js = "../searchindex-14c39720.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-84dc87ff.js"></script>
+        <script src="../toc-1f631083.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -184,9 +184,9 @@ Furthermore, state helps with the removal of resources whose declaration was del
 We refer to these as state provider resources.
 State provider resources implement additional operations (<a href="../resource-provider/interface.html#state-operations"><code>state_read</code> and <code>state_event</code></a>) on top of the operations every resource implements.</p>
 <p>A state provider resource, like any other resource, may be stateful or stateless in terms of their own lifecycle.</p>
-<p>For instance, the “local” provider has a <code>state_file</code> resource type, which is stateless, because all identifying information is provided as inputs, and its creation does not produce any identifiers or other significant information that is suitable for use in a declarative deployment expression.
-This makes it suitable for bootstrapping your deployment state.
-You can use it to store connection details for a more sophisticated state provider resource (like a cloud service) that your team can access. <!-- to be proven out --></p>
+<p>For instance, the “local” provider has a <code>state_file</code> resource type, which is stateless, because all identifying information is provided as inputs, and its creation does not produce any identifiers or other significant information that is suitable for use in a declaration.
+This makes it suitable for bootstrapping:
+you can use it to store connection details for a more sophisticated state provider resource (like a cloud service) that your team can access. <!-- to be proven out --></p>
 <p>For the rest of this page, we’ll focus on <code>state_file</code>. Other state providers provide compatible behavior, but have unique approaches to storage.</p>
 <h2 id="state-file-structure"><a class="header" href="#state-file-structure">State file structure</a></h2>
 <p>The state file contains a sequence of JSON objects, each representing a state event:</p>
@@ -203,7 +203,7 @@ You can use it to store connection details for a more sophisticated state provid
       "value": {
         "_type": "nixopsState",
         "resources": {},
-        "deployments": {}
+        "composites": {}
       }
     }
   ]
@@ -219,8 +219,8 @@ You can use it to store connection details for a more sophisticated state provid
       "path": "/resources/myfile",
       "value": {
         "type": "file",
-        "inputProperties": {"name": "test.txt", "contents": "hello"},
-        "outputProperties": {}
+        "input_properties": {"name": "test.txt", "contents": "hello"},
+        "output_properties": {}
       }
     }
   ]
@@ -241,20 +241,22 @@ You can use it to store connection details for a more sophisticated state provid
   "resources": {
     "myfile": {
       "type": "file",
-      "inputProperties": {
+      "input_properties": {
         "name": "test.txt",
         "contents": "hello"
       },
-      "outputProperties": {}
+      "output_properties": {}
     }
   },
-  "deployments": {}
+  "composites": {}
 }
 </code></pre>
 <p>The state structure follows the <a href="../schema/state-v0.html">NixOps4 state schema</a>.</p>
+<p>One resource’s state contains its type at its creation, its inputs at its creation or last update, and the provider’s outputs for those inputs.
+Where the provider returned a non-null <a href="../resource-provider/interface.html#private-state"><code>privateState</code></a>, the resource’s state contains it as well, under <code>private_state</code>.</p>
 <h2 id="using-state-providers"><a class="header" href="#using-state-providers">Using state providers</a></h2>
-<p>State providers are configured in your deployment using the <code>state</code> attribute on stateful resources:</p>
-<!-- TODO: put a piece of real world deployment here -->
+<p>State providers are configured using the <code>state</code> attribute on stateful resources:</p>
+<!-- TODO: put a piece of a real world root expression here -->
 <pre><code class="language-nix">{
   # Define the state provider resource
   members.myStateFile = {

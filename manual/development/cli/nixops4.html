@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-38642129.js";
+            window.path_to_searchindex_js = "../searchindex-14c39720.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-84dc87ff.js"></script>
+        <script src="../toc-1f631083.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -256,7 +256,7 @@
 <h6 id="arguments-1"><a class="header" href="#arguments-1"><strong>Arguments:</strong></a></h6>
 <ul>
 <li>
-<p><code>&lt;PATH&gt;</code> — Component path (dot-separated, e.g., “production.database”). Must resolve to a composite (deployment), not a resource</p>
+<p><code>&lt;PATH&gt;</code> — Component path (dot-separated, e.g., “production.database”). Must resolve to a composite, not a resource</p>
 <p>Default value: ``</p>
 </li>
 </ul>
@@ -284,17 +284,17 @@
 <p><strong>Usage:</strong> <code>nixops4 state &lt;COMMAND&gt;</code></p>
 <h6 id="subcommands-3"><a class="header" href="#subcommands-3"><strong>Subcommands:</strong></a></h6>
 <ul>
-<li><code>dump</code> — Dump the current state stored in a state-providing resource as JSON</li>
+<li><code>dump</code> — Dump the current state stored in a state resource as JSON</li>
 </ul>
 <h2 id="nixops4-state-dump"><a class="header" href="#nixops4-state-dump"><code>nixops4 state dump</code></a></h2>
-<p>Dump the current state stored in a state-providing resource as JSON.</p>
+<p>Dump the current state stored in a state resource as JSON.</p>
 <p>This is a read-only command that does not create or modify resources.</p>
 <p>Where it needs another resource’s output, <a href="../concept/resource.html#read-only-resolution">read-only resolution</a> takes the value from the state.</p>
 <p>Plumbing: the output is the raw state contents, which may contain unencrypted secrets. Do not paste it into bug reports or send it over untrusted channels without redacting first.</p>
 <p><strong>Usage:</strong> <code>nixops4 state dump &lt;PATH&gt;</code></p>
 <h6 id="arguments-3"><a class="header" href="#arguments-3"><strong>Arguments:</strong></a></h6>
 <ul>
-<li><code>&lt;PATH&gt;</code> — Path to a state-providing resource (dot-separated, e.g., “myDeployment.state”)</li>
+<li><code>&lt;PATH&gt;</code> — Path to a state resource (dot-separated, e.g., “foo.state”)</li>
 </ul>
 
                     </main>

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-38642129.js";
+            window.path_to_searchindex_js = "../searchindex-14c39720.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-84dc87ff.js"></script>
+        <script src="../toc-1f631083.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -277,7 +277,7 @@ A provider that needs private state declares <code>requireState = true</code>, a
 <li><code>resource</code>: The state resource (type, input properties, output properties, and private state)</li>
 </ul>
 <p>The response must contain the full state as a JSON object representing all managed resources, or <code>null</code> when the state resource does not exist, such as a state file that is not there.
-Some commands do not apply the deployment, but need to read the state anyway, and this <code>null</code> behavior lets the command distinguish between empty state, a missing state resource, and any other error.
+Some commands do not apply changes, but need to read the state anyway, and this <code>null</code> behavior lets the command distinguish between empty state, a missing state resource, and any other error.
 Responding with an error is the right call when the inputs show that the state cannot be created, such as a missing API authorization or a missing parent directory, which is different from “not there yet”.</p>
 <p><strong>State Event</strong>: Records a change event to the state. The request includes:</p>
 <ul>
