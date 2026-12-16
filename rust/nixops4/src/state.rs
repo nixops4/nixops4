@@ -16,7 +16,7 @@ use crate::provider;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct State {
     #[serde(flatten)]
-    pub deployment: DeploymentState,
+    pub root: CompositeState,
 
     #[serde(deserialize_with = "type_is_nixops_state")]
     _type: String,
@@ -39,24 +39,24 @@ where
 
 /// The state of a set of resources
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-pub struct DeploymentState {
+pub struct CompositeState {
     #[serde(default)]
     pub resources: BTreeMap<String, ResourceState>,
-    /// State of resources in nested deployments
-    #[serde(default)]
-    pub deployments: BTreeMap<String, DeploymentState>,
+    /// State of resources in nested composites
+    #[serde(default, rename = "deployments")]
+    pub composites: BTreeMap<String, CompositeState>,
 }
 
-impl DeploymentState {
-    /// Get a resource by its path. The path must be relative to this deployment state.
+impl CompositeState {
+    /// Get a resource by its path. The path must be relative to this composite state.
     pub fn get_resource(&self, path: &ComponentPath) -> Option<&ResourceState> {
-        // Navigate through nested deployment states to find the resource
+        // Navigate through nested composite states to find the resource
         match path.0.as_slice() {
             [] => None, // Empty path is not a valid resource path
             [resource_name] => self.resources.get(resource_name),
             [first, rest @ ..] => {
-                // Navigate into nested deployment
-                self.deployments
+                // Navigate into nested composite
+                self.composites
                     .get(first)
                     .and_then(|nested| nested.get_resource(&ComponentPath(rest.to_vec())))
             }
@@ -150,12 +150,12 @@ impl StateHandle {
         self.current
             .lock()
             .await
-            .deployment
+            .root
             .get_resource(resource_path)
             .cloned()
     }
 
-    /// Change the recorded deployment state, and adopt the change only when
+    /// Change the recorded composite state, and adopt the change only when
     /// the state provider has accepted it.
     ///
     /// `mutate` edits a copy, and the difference between the copy and the
@@ -174,8 +174,8 @@ impl StateHandle {
         // Use whole-state diff approach for reliability
         let mut current_state = self.current.lock().await;
 
-        // Convert current deployment state to JSON
-        let old_state = serde_json::to_value(&current_state.deployment)
+        // Convert current composite state to JSON
+        let old_state = serde_json::to_value(&current_state.root)
             .with_context(|| "Failed to serialize current state")?;
 
         let mut new_state = old_state.clone();
@@ -205,9 +205,9 @@ impl StateHandle {
             .with_context(|| describe(patch_count))?;
 
         // Update current state after successful patch application
-        let new_deployment_state: DeploymentState = serde_json::from_value(new_state)
+        let new_composite_state: CompositeState = serde_json::from_value(new_state)
             .with_context(|| "Failed to deserialize updated state")?;
-        current_state.deployment = new_deployment_state;
+        current_state.root = new_composite_state;
 
         Ok(())
     }
@@ -223,7 +223,7 @@ impl StateHandle {
     ) -> Result<()> {
         self.commit_state_change(
             event,
-            |state| update_resource_in_deployment_state(state, resource_path, current_resource),
+            |state| update_resource_in_composite_state(state, resource_path, current_resource),
             |patch_count| {
                 // TODO: In the future, we could log specific attribute paths that changed (without values)
                 // to help with debugging while maintaining security. E.g. "resource.input_properties.password changed"
@@ -240,7 +240,7 @@ impl StateHandle {
     pub async fn record_resource_destroy_event(&self, resource_path: &ComponentPath) -> Result<()> {
         self.commit_state_change(
             "destroy",
-            |state| remove_resource_from_deployment_state(state, resource_path),
+            |state| remove_resource_from_composite_state(state, resource_path),
             |patch_count| {
                 format!(
                     "Failed to remove resource '{}' from state - {} field(s) changed",
@@ -267,10 +267,10 @@ impl std::fmt::Debug for StateHandle {
     }
 }
 
-/// Update a resource in a complete deployment state JSON structure.
-/// This modifies the deployment state JSON in-place to set the resource at the given path.
-fn update_resource_in_deployment_state(
-    deployment_state: &mut serde_json::Value,
+/// Update a resource in a complete composite state JSON structure.
+/// This modifies the composite state JSON in-place to set the resource at the given path.
+fn update_resource_in_composite_state(
+    composite_state: &mut serde_json::Value,
     resource_path: &ComponentPath,
     resource_state: &ResourceState,
 ) -> Result<()> {
@@ -283,23 +283,23 @@ fn update_resource_in_deployment_state(
         bail!("Empty resource path");
     }
 
-    // Navigate to the correct deployment
-    let mut current = deployment_state;
-    for deployment_name in &path_parts[..path_parts.len() - 1] {
+    // Navigate to the correct composite
+    let mut current = composite_state;
+    for composite_name in &path_parts[..path_parts.len() - 1] {
         // Ensure deployments object exists
         if current.get("deployments").is_none() {
             current["deployments"] = serde_json::json!({});
         }
         current = &mut current["deployments"];
 
-        // Ensure this specific deployment exists with proper structure
-        if current.get(deployment_name).is_none() {
-            current[deployment_name] = serde_json::json!({
+        // Ensure this specific composite exists with proper structure
+        if current.get(composite_name).is_none() {
+            current[composite_name] = serde_json::json!({
                 "resources": {},
                 "deployments": {}
             });
         }
-        current = &mut current[deployment_name];
+        current = &mut current[composite_name];
     }
 
     // Ensure resources object exists at final level
@@ -314,10 +314,10 @@ fn update_resource_in_deployment_state(
     Ok(())
 }
 
-/// Remove a resource from a complete deployment state JSON structure.
-/// This modifies the deployment state JSON in-place to remove the resource at the given path.
-fn remove_resource_from_deployment_state(
-    deployment_state: &mut serde_json::Value,
+/// Remove a resource from a complete composite state JSON structure.
+/// This modifies the composite state JSON in-place to remove the resource at the given path.
+fn remove_resource_from_composite_state(
+    composite_state: &mut serde_json::Value,
     resource_path: &ComponentPath,
 ) -> Result<()> {
     let path_parts = &resource_path.0;
@@ -325,16 +325,16 @@ fn remove_resource_from_deployment_state(
         bail!("Empty resource path");
     }
 
-    // Navigate to the correct deployment
-    let mut current = &mut *deployment_state;
-    for deployment_name in &path_parts[..path_parts.len() - 1] {
+    // Navigate to the correct composite
+    let mut current = &mut *composite_state;
+    for composite_name in &path_parts[..path_parts.len() - 1] {
         current = current
             .get_mut("deployments")
-            .and_then(|d| d.get_mut(deployment_name))
+            .and_then(|d| d.get_mut(composite_name))
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "Composite '{}' not found in state while removing resource {}",
-                    deployment_name,
+                    composite_name,
                     resource_path
                 )
             })?;
@@ -378,7 +378,7 @@ mod tests {
             private_state: None,
         };
 
-        update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
+        update_resource_in_composite_state(&mut state, &resource_path, &resource_state).unwrap();
 
         assert_eq!(state["resources"]["myresource"]["type"], "test");
     }
@@ -389,8 +389,8 @@ mod tests {
             "resources": {}
         });
 
-        // ComponentPath: deployment name, then resource name
-        let resource_path = ComponentPath(vec!["deploy1".to_string(), "myresource".to_string()]);
+        // ComponentPath: composite name, then resource name
+        let resource_path = ComponentPath(vec!["composite1".to_string(), "myresource".to_string()]);
 
         let resource_state = ResourceState {
             type_: "test".to_string(),
@@ -399,12 +399,12 @@ mod tests {
             private_state: None,
         };
 
-        update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
+        update_resource_in_composite_state(&mut state, &resource_path, &resource_state).unwrap();
 
         let expected = serde_json::json!({
             "resources": {},
             "deployments": {
-                "deploy1": {
+                "composite1": {
                     "resources": {
                         "myresource": {
                             "type": "test",
@@ -426,12 +426,12 @@ mod tests {
                 "existing_root": {"type": "existing"}
             },
             "deployments": {
-                "deploy1": {
+                "composite1": {
                     "resources": {
                         "existing_nested": {"type": "existing"}
                     }
                 },
-                "deploy2": {
+                "composite2": {
                     "resources": {
                         "sibling_resource": {"type": "sibling"}
                     }
@@ -439,7 +439,8 @@ mod tests {
             }
         });
 
-        let resource_path = ComponentPath(vec!["deploy1".to_string(), "new_resource".to_string()]);
+        let resource_path =
+            ComponentPath(vec!["composite1".to_string(), "new_resource".to_string()]);
 
         let resource_state = ResourceState {
             type_: "new".to_string(),
@@ -448,14 +449,14 @@ mod tests {
             private_state: None,
         };
 
-        update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
+        update_resource_in_composite_state(&mut state, &resource_path, &resource_state).unwrap();
 
         let expected = serde_json::json!({
             "resources": {
                 "existing_root": {"type": "existing"}
             },
             "deployments": {
-                "deploy1": {
+                "composite1": {
                     "resources": {
                         "existing_nested": {"type": "existing"},
                         "new_resource": {
@@ -465,7 +466,7 @@ mod tests {
                         }
                     }
                 },
-                "deploy2": {
+                "composite2": {
                     "resources": {
                         "sibling_resource": {"type": "sibling"}
                     }
@@ -505,7 +506,7 @@ mod tests {
             private_state: None,
         };
 
-        update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
+        update_resource_in_composite_state(&mut state, &resource_path, &resource_state).unwrap();
 
         let expected = serde_json::json!({
             "resources": {},
@@ -554,7 +555,7 @@ mod tests {
             private_state: None,
         };
 
-        update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
+        update_resource_in_composite_state(&mut state, &resource_path, &resource_state).unwrap();
 
         let expected = serde_json::json!({
             "resources": {"root_resource": {"type": "root"}},
@@ -584,7 +585,7 @@ mod tests {
         let mut state = serde_json::json!({
             "resources": {},
             "deployments": {
-                "deploy1": {
+                "composite1": {
                     "resources": {
                         "target_resource": {"type": "old_type", "data": "old"}
                     }
@@ -592,8 +593,10 @@ mod tests {
             }
         });
 
-        let resource_path =
-            ComponentPath(vec!["deploy1".to_string(), "target_resource".to_string()]);
+        let resource_path = ComponentPath(vec![
+            "composite1".to_string(),
+            "target_resource".to_string(),
+        ]);
 
         let resource_state = ResourceState {
             type_: "new_type".to_string(),
@@ -606,12 +609,12 @@ mod tests {
             private_state: None,
         };
 
-        update_resource_in_deployment_state(&mut state, &resource_path, &resource_state).unwrap();
+        update_resource_in_composite_state(&mut state, &resource_path, &resource_state).unwrap();
 
         let expected = serde_json::json!({
             "resources": {},
             "deployments": {
-                "deploy1": {
+                "composite1": {
                     "resources": {
                         "target_resource": {
                             "type": "new_type",
@@ -637,7 +640,7 @@ mod tests {
         });
 
         let resource_path = ComponentPath(vec!["myresource".to_string()]);
-        remove_resource_from_deployment_state(&mut state, &resource_path).unwrap();
+        remove_resource_from_composite_state(&mut state, &resource_path).unwrap();
 
         let expected = serde_json::json!({
             "resources": {
@@ -654,13 +657,13 @@ mod tests {
                 "target": {"type": "root"}
             },
             "deployments": {
-                "deploy1": {
+                "composite1": {
                     "resources": {
                         "target": {"type": "test"},
                         "sibling": {"type": "sibling"}
                     }
                 },
-                "deploy2": {
+                "composite2": {
                     "resources": {
                         "target": {"type": "other"}
                     }
@@ -668,20 +671,20 @@ mod tests {
             }
         });
 
-        let resource_path = ComponentPath(vec!["deploy1".to_string(), "target".to_string()]);
-        remove_resource_from_deployment_state(&mut state, &resource_path).unwrap();
+        let resource_path = ComponentPath(vec!["composite1".to_string(), "target".to_string()]);
+        remove_resource_from_composite_state(&mut state, &resource_path).unwrap();
 
         let expected = serde_json::json!({
             "resources": {
                 "target": {"type": "root"}
             },
             "deployments": {
-                "deploy1": {
+                "composite1": {
                     "resources": {
                         "sibling": {"type": "sibling"}
                     }
                 },
-                "deploy2": {
+                "composite2": {
                     "resources": {
                         "target": {"type": "other"}
                     }
@@ -698,7 +701,7 @@ mod tests {
         });
 
         let resource_path = ComponentPath(vec!["nonexistent".to_string()]);
-        let result = remove_resource_from_deployment_state(&mut state, &resource_path);
+        let result = remove_resource_from_composite_state(&mut state, &resource_path);
         assert_eq!(
             result.unwrap_err().to_string(),
             "Resource 'nonexistent' not found in state"
@@ -709,12 +712,12 @@ mod tests {
     fn test_remove_resource_empty_path() {
         let mut state = serde_json::json!({ "resources": {} });
 
-        let result = remove_resource_from_deployment_state(&mut state, &ComponentPath(vec![]));
+        let result = remove_resource_from_composite_state(&mut state, &ComponentPath(vec![]));
         assert_eq!(result.unwrap_err().to_string(), "Empty resource path");
     }
 
     #[test]
-    fn test_remove_resource_deployment_not_found() {
+    fn test_remove_resource_composite_not_found() {
         let mut state = serde_json::json!({
             "resources": {
                 "target": {"type": "root"}
@@ -722,11 +725,11 @@ mod tests {
             "deployments": {}
         });
 
-        let resource_path = ComponentPath(vec!["deploy1".to_string(), "target".to_string()]);
-        let result = remove_resource_from_deployment_state(&mut state, &resource_path);
+        let resource_path = ComponentPath(vec!["composite1".to_string(), "target".to_string()]);
+        let result = remove_resource_from_composite_state(&mut state, &resource_path);
         assert_eq!(
             result.unwrap_err().to_string(),
-            "Composite 'deploy1' not found in state while removing resource deploy1.target"
+            "Composite 'composite1' not found in state while removing resource composite1.target"
         );
     }
 
@@ -735,7 +738,7 @@ mod tests {
         let mut state = serde_json::json!({});
 
         let resource_path = ComponentPath(vec!["target".to_string()]);
-        let result = remove_resource_from_deployment_state(&mut state, &resource_path);
+        let result = remove_resource_from_composite_state(&mut state, &resource_path);
         assert_eq!(
             result.unwrap_err().to_string(),
             "No resources object found in state while removing resource target"
