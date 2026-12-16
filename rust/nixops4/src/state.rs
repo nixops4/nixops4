@@ -37,29 +37,27 @@ where
     }
 }
 
-/// The state of a set of resources
+/// The state of the resources in one composite, and in the composites it
+/// contains.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct CompositeState {
     #[serde(default)]
     pub resources: BTreeMap<String, ResourceState>,
-    /// State of resources in nested composites
+    /// The state of the members that are composites.
     #[serde(default, rename = "deployments")]
     pub composites: BTreeMap<String, CompositeState>,
 }
 
 impl CompositeState {
-    /// Get a resource by its path. The path must be relative to this composite state.
+    /// Get a resource by its path. The path must be relative to this composite.
     pub fn get_resource(&self, path: &ComponentPath) -> Option<&ResourceState> {
-        // Navigate through nested composite states to find the resource
         match path.0.as_slice() {
             [] => None, // Empty path is not a valid resource path
             [resource_name] => self.resources.get(resource_name),
-            [first, rest @ ..] => {
-                // Navigate into nested composite
-                self.composites
-                    .get(first)
-                    .and_then(|nested| nested.get_resource(&ComponentPath(rest.to_vec())))
-            }
+            [first, rest @ ..] => self
+                .composites
+                .get(first)
+                .and_then(|nested| nested.get_resource(&ComponentPath(rest.to_vec()))),
         }
     }
 }
@@ -155,7 +153,7 @@ impl StateHandle {
             .cloned()
     }
 
-    /// Change the recorded composite state, and adopt the change only when
+    /// Change the recorded state, and adopt the change only when
     /// the state provider has accepted it.
     ///
     /// `mutate` edits a copy, and the difference between the copy and the
@@ -174,7 +172,6 @@ impl StateHandle {
         // Use whole-state diff approach for reliability
         let mut current_state = self.current.lock().await;
 
-        // Convert current composite state to JSON
         let old_state = serde_json::to_value(&current_state.root)
             .with_context(|| "Failed to serialize current state")?;
 
@@ -204,7 +201,6 @@ impl StateHandle {
             .await
             .with_context(|| describe(patch_count))?;
 
-        // Update current state after successful patch application
         let new_composite_state: CompositeState = serde_json::from_value(new_state)
             .with_context(|| "Failed to deserialize updated state")?;
         current_state.root = new_composite_state;
@@ -267,8 +263,8 @@ impl std::fmt::Debug for StateHandle {
     }
 }
 
-/// Update a resource in a complete composite state JSON structure.
-/// This modifies the composite state JSON in-place to set the resource at the given path.
+/// Set the state of the resource at `resource_path`, relative to the composite
+/// whose state is `composite_state`, adding the composites on the way.
 fn update_resource_in_composite_state(
     composite_state: &mut serde_json::Value,
     resource_path: &ComponentPath,
@@ -277,22 +273,20 @@ fn update_resource_in_composite_state(
     let resource_json = serde_json::to_value(resource_state)
         .with_context(|| "Failed to serialize resource state")?;
 
-    // The path is from root: all but last element are composite names, last is resource name
     let path_parts = &resource_path.0;
     if path_parts.is_empty() {
         bail!("Empty resource path");
     }
 
-    // Navigate to the correct composite
     let mut current = composite_state;
     for composite_name in &path_parts[..path_parts.len() - 1] {
-        // Ensure deployments object exists
+        // Ensure the `deployments` object exists
         if current.get("deployments").is_none() {
             current["deployments"] = serde_json::json!({});
         }
         current = &mut current["deployments"];
 
-        // Ensure this specific composite exists with proper structure
+        // Ensure this composite exists with proper structure
         if current.get(composite_name).is_none() {
             current[composite_name] = serde_json::json!({
                 "resources": {},
@@ -314,8 +308,8 @@ fn update_resource_in_composite_state(
     Ok(())
 }
 
-/// Remove a resource from a complete composite state JSON structure.
-/// This modifies the composite state JSON in-place to remove the resource at the given path.
+/// Remove the state of the resource at `resource_path`, relative to the
+/// composite whose state is `composite_state`.
 fn remove_resource_from_composite_state(
     composite_state: &mut serde_json::Value,
     resource_path: &ComponentPath,
@@ -325,7 +319,6 @@ fn remove_resource_from_composite_state(
         bail!("Empty resource path");
     }
 
-    // Navigate to the correct composite
     let mut current = &mut *composite_state;
     for composite_name in &path_parts[..path_parts.len() - 1] {
         current = current
